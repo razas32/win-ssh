@@ -3,7 +3,7 @@
 For Ali's current office setup. Open **Windows PowerShell as administrator** on the
 employee PC, then copy and paste the entire block. Never run setup a second time
 while one is already running. Every command below is pinned to an exact reviewed
-revision (`e41ef03`), so it cannot change underneath you.
+revision (`968741e`), so it cannot change underneath you.
 
 ## Any PC where setup stops or fails: find out why (changes nothing)
 
@@ -15,7 +15,7 @@ Take a photo of the top of the screen, especially *SSH feature* and *pending res
 servicing evidence*, plus *Service Control Manager events* and *OpenSSH/Operational* if shown.
 
 ```powershell
-$url = 'https://raw.githubusercontent.com/razas32/win-ssh/e41ef031a7e9194cc58a75d6cbeaf2a992a2c235/diagnose-office-ssh.ps1'
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/968741e260a84f93d06e52fedb2b52b60caf4c12/diagnose-office-ssh.ps1'
 Invoke-WebRequest $url -OutFile "$env:TEMP\diagnose-office-ssh.ps1" -UseBasicParsing
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\diagnose-office-ssh.ps1"
 ```
@@ -23,7 +23,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\diagnose-offi
 ## Set up (or retry) SSH + Remote Desktop
 
 ```powershell
-$url = 'https://raw.githubusercontent.com/razas32/win-ssh/e41ef031a7e9194cc58a75d6cbeaf2a992a2c235/enable-office-ssh.ps1'
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/968741e260a84f93d06e52fedb2b52b60caf4c12/enable-office-ssh.ps1'
 Invoke-WebRequest $url -OutFile "$env:TEMP\enable-office-ssh.ps1" -UseBasicParsing
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\enable-office-ssh.ps1" -EnableRdp -MacIP '192.168.0.36' -PublicKey 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPCRivbQ54fjrWJuI81+yiHzF1zz0RPJJxKxuOawNXT5'
 ```
@@ -41,10 +41,14 @@ before using this on another day or network).
 ### What it does and leaves alone
 
 - Installs Windows' built-in OpenSSH Server, key-only login for exactly one user from
-  exactly one IP. Firewall allows only that IP on port 22.
+  exactly one IP. The Windows Firewall rule allows only that IP on port 22, **if Windows
+  Firewall is the firewall in charge**. Some PCs run Norton 360 or similar, which takes over and
+  leaves Windows' rules inactive. The script warns when that happens; SSH itself still accepts
+  only that user from that IP with your key.
 - With `-EnableRdp`: turns Remote Desktop on **keeping Network Level Authentication**,
   adds firewall Block rules for TCP/UDP 3389 (before enabling it) and turns off any rule
-  that allows it, and lets that SSH
+  that allows it. **It refuses to enable Remote Desktop unless Windows is really enforcing
+  those rules** (it will not on a PC where Norton controls the firewall). It lets that SSH
   login forward **only** to the PC's own `127.0.0.1:3389`. This mirrors the 4070
   (RDP through an SSH tunnel), without Tailscale or Google. Windows Home cannot host
   Remote Desktop; the script says so and still sets up SSH.
@@ -80,7 +84,7 @@ For Remote Desktop, from the Mac (keep this running, then open Windows App to
 ssh -N -L 13389:127.0.0.1:3389 -o IdentitiesOnly=yes -i ~/.ssh/pc1060_ed25519 -l 'WINDOWS_USERNAME' PC_IP
 ```
 
-Prove the office network cannot reach Remote Desktop directly. This must fail or time out:
+Prove the office network cannot reach Remote Desktop directly. This must fail or time out. (On Marilyn's PC it caught Norton overriding the rules, so always run it):
 
 ```sh
 nc -zv -w 4 PC_IP 3389
