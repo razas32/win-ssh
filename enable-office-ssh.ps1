@@ -31,6 +31,54 @@ function Write-Stage([string]$Message) {
 function Save-Json($Object, [string]$Path) { $Object | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Path -Encoding UTF8 }
 function Normalize-Text([string]$Text) { ($Text -replace "`r`n", "`n").Trim() }
 
+# State files steer privileged actions, so only trust them when SYSTEM/Administrators own them and nobody else can write.
+function Test-TrustedAdminPath([string]$Path) {
+    $trusted = @('S-1-5-18', 'S-1-5-32-544') + @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue | ForEach-Object { $_.SID.Value })
+    $acl = Get-Acl -LiteralPath $Path
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { return $false }
+    $writeMask = [int][Security.AccessControl.FileSystemRights]'WriteData,AppendData,WriteExtendedAttributes,WriteAttributes,Delete,DeleteSubdirectoriesAndFiles,ChangePermissions,TakeOwnership'
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne 'Allow') { continue }
+        if ((([int]$rule.FileSystemRights) -band $writeMask) -ne 0 -and $rule.IdentityReference.Value -notin $trusted) { return $false }
+    }
+    $true
+}
+function Get-RegInt([string]$Path, [string]$Name) {
+    $p = Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction SilentlyContinue
+    if ($p -and $null -ne $p.$Name) { [int]$p.$Name } else { $null }   # $null = value absent, restored by removing it
+}
+function Set-RegIntOrRemove([string]$Path, [string]$Name, $Value) {
+    if ($null -eq $Value) { Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction SilentlyContinue }
+    else { Set-ItemProperty -LiteralPath $Path -Name $Name -Value ([int]$Value) -Type DWord }
+}
+function Assert-RdpState($Rdp) {
+    if ($Rdp.DenyConnections -notin @($null, 0, 1) -or $Rdp.Nla -notin @($null, 0, 1) -or
+        "$($Rdp.ServiceStartMode)" -notin @('Auto', 'Manual', 'Disabled') -or @($Rdp.AllowRules).Count -gt 50) {
+        throw 'Saved Remote Desktop state is not in the expected format; it was not applied.'
+    }
+}
+function Get-RdpAllowRules {
+    Get-NetFirewallPortFilter | Where-Object { @($_.LocalPort) -contains '3389' } | Get-NetFirewallRule |
+        Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' }
+}
+# Put Remote Desktop back exactly as saved. Used by rollback after a failed RDP step.
+function Restore-OfficeRdp($Rdp) {
+    Assert-RdpState $Rdp
+    $ts = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
+    Set-RegIntOrRemove $ts 'fDenyTSConnections' $Rdp.DenyConnections
+    Set-RegIntOrRemove (Join-Path $ts 'WinStations\RDP-Tcp') 'UserAuthentication' $Rdp.Nla
+    $startup = switch ("$($Rdp.ServiceStartMode)") { 'Auto' { 'Automatic' } 'Disabled' { 'Disabled' } default { 'Manual' } }
+    Set-Service TermService -StartupType $startup
+    Get-NetFirewallRule -Name 'ModernReno-Office-RDP-Block-TCP', 'ModernReno-Office-RDP-Block-UDP' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    foreach ($name in @($Rdp.AllowRules)) {
+        $rule = Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue
+        # Only rules that really are inbound port-3389 rules are ever re-enabled, whatever the state file says.
+        if ($rule -and $rule.Direction -eq 'Inbound' -and @($rule | Get-NetFirewallPortFilter | Where-Object { @($_.LocalPort) -contains '3389' }).Count) {
+            $rule | Enable-NetFirewallRule
+        }
+    }
+}
+
 # Without RDP forwarding is off. With RDP only the PC's own loopback RDP port may be forwarded.
 function Get-OfficeConfig([string]$User, [string]$AllowedIP, [bool]$Rdp) {
     $forwarding = if ($Rdp) { "AllowTcpForwarding local`nPermitOpen 127.0.0.1:3389" } else { 'AllowTcpForwarding no' }
@@ -136,6 +184,14 @@ try {
         $_.CommandLine -match '(?i)(?:[\\/]|\s|^)enable-office-ssh\.ps1(?:["\s]|$)'
     })
     if ($other.Count) { throw "Another office installer process is still running (PID $($other.ProcessId -join ', ')). Do not overlap installations." }
+    # Never read or act on setup state that a non-administrator could have created or edited.
+    if (Test-Path $root) {
+        foreach ($p in @($root, $statePath, $ownerPath)) {
+            if ((Test-Path $p) -and -not (Test-TrustedAdminPath $p)) {
+                throw "$p is not owned by SYSTEM/Administrators or can be changed by other users. Nothing was read or changed; review that folder first."
+            }
+        }
+    }
     $previous = $null
     if (Test-Path $statePath) {
         $previous = Get-Content $statePath -Raw | ConvertFrom-Json
@@ -208,7 +264,7 @@ try {
     $checkOnly = $previous -and $previous.Status -in @('Ready','Local checks passed') -and
         (Test-Path $config) -and ((Normalize-Text (Get-Content $config -Raw)) -ceq (Normalize-Text $expectedConfig))
     $state = [ordered]@{ User = $WindowsUser; MacIP = $MacIP; PublicKey = $PublicKey; Started = (Get-Date).ToString('o'); Status = 'Installing'; Log = $logPath; Report = $reportPath }
-    if ($previous -and $previous.Rdp) { $state['Rdp'] = $previous.Rdp }   # keep the ORIGINAL pre-change RDP state for revocation
+    if ($previous -and $previous.Rdp) { Assert-RdpState $previous.Rdp; $state['Rdp'] = $previous.Rdp }   # keep the ORIGINAL pre-change RDP state for revocation
     $report = [ordered]@{ Computer = $env:COMPUTERNAME; User = $WindowsUser; MacIP = $MacIP; Time = (Get-Date).ToString('o'); Status = 'In progress'; Checks = @(); MacConnection = 'Not tested'; Log = $logPath; DismLog = $dismLog }
     Save-Json $report $reportPath
     Write-Stage 'Checking installed Windows SSH feature'
@@ -294,25 +350,29 @@ try {
             if ($os.Caption -match 'Home' -or $os.OperatingSystemSKU -in @(98,99,100,101)) {
                 throw "$($os.Caption) cannot host Remote Desktop. SSH still works; use another remote tool for this PC."
             }
-            $rdpRules = { Get-NetFirewallPortFilter | Where-Object { @($_.LocalPort) -contains '3389' } | Get-NetFirewallRule |
-                Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' } }
             if (-not $state['Rdp']) {
                 $ts = Get-CimInstance Win32_Service -Filter "Name='TermService'"
                 $state['Rdp'] = [ordered]@{
-                    DenyConnections = [int](Get-ItemProperty $tsKey).fDenyTSConnections
-                    Nla = [int](Get-ItemProperty $rdpTcpKey).UserAuthentication
+                    DenyConnections = Get-RegInt $tsKey 'fDenyTSConnections'
+                    Nla = Get-RegInt $rdpTcpKey 'UserAuthentication'
                     ServiceStartMode = "$($ts.StartMode)"
-                    AllowRules = @(& $rdpRules | ForEach-Object Name)
+                    AllowRules = @(Get-RdpAllowRules | ForEach-Object Name)
                 }
                 Save-Json $state $statePath   # original state is on disk BEFORE anything is changed
             }
-            Set-ItemProperty -Path $tsKey -Name fDenyTSConnections -Value 0 -Type DWord
-            Set-ItemProperty -Path $rdpTcpKey -Name UserAuthentication -Value 1 -Type DWord   # keep Network Level Authentication on
+            # Close the LAN first: explicit Block rules (block beats allow; Windows does not filter loopback, so the tunnel is unaffected).
+            foreach ($proto in 'TCP', 'UDP') {
+                $ruleName = "ModernReno-Office-RDP-Block-$proto"
+                Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+                New-NetFirewallRule -Name $ruleName -DisplayName "Modern Reno RDP - block network ($proto)" -Enabled True `
+                    -Direction Inbound -Protocol $proto -Action Block -LocalPort 3389 -Profile Any | Out-Null
+            }
+            @(Get-RdpAllowRules) | Disable-NetFirewallRule
+            Set-ItemProperty -LiteralPath $tsKey -Name fDenyTSConnections -Value 0 -Type DWord
+            Set-ItemProperty -LiteralPath $rdpTcpKey -Name UserAuthentication -Value 1 -Type DWord   # keep Network Level Authentication on
             Set-Service TermService -StartupType Automatic
             if ((Get-Service TermService).Status -ne 'Running') { Start-Service TermService }
             (Get-Service TermService).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
-            # No LAN access: the Mac reaches RDP only through the SSH tunnel to 127.0.0.1.
-            @(& $rdpRules) | Disable-NetFirewallRule
             $tsPid = (Get-CimInstance Win32_Service -Filter "Name='TermService'").ProcessId
             $deadline = (Get-Date).AddSeconds(10)
             do {
@@ -321,13 +381,15 @@ try {
                 Start-Sleep -Milliseconds 250
             } while ((Get-Date) -lt $deadline)
             $effective = @(& "$sshDir\sshd.exe" -T -f $config)
+            $blocks = @(Get-NetFirewallRule -Name 'ModernReno-Office-RDP-Block-TCP', 'ModernReno-Office-RDP-Block-UDP' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+                Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' })
             $isAdmin = [bool](Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*\$WindowsUser" })
             $inRdpUsers = [bool](Get-LocalGroupMember -SID 'S-1-5-32-555' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*\$WindowsUser" })
             $rdpChecks = @(
-                [pscustomobject]@{ Check = 'Remote Desktop enabled and service running'; Passed = ([int](Get-ItemProperty $tsKey).fDenyTSConnections -eq 0 -and (Get-Service TermService).Status -eq 'Running') }
+                [pscustomobject]@{ Check = 'Remote Desktop enabled and service running'; Passed = ((Get-RegInt $tsKey 'fDenyTSConnections') -eq 0 -and (Get-Service TermService).Status -eq 'Running') }
                 [pscustomobject]@{ Check = 'Remote Desktop listening on port 3389'; Passed = ($rdpListeners.Count -gt 0) }
-                [pscustomobject]@{ Check = 'Network Level Authentication required'; Passed = ([int](Get-ItemProperty $rdpTcpKey).UserAuthentication -eq 1) }
-                [pscustomobject]@{ Check = 'No firewall rule allows LAN Remote Desktop'; Passed = (-not @(& $rdpRules).Count) }
+                [pscustomobject]@{ Check = 'Network Level Authentication required'; Passed = ((Get-RegInt $rdpTcpKey 'UserAuthentication') -eq 1) }
+                [pscustomobject]@{ Check = 'Firewall blocks LAN Remote Desktop (TCP and UDP 3389)'; Passed = ($blocks.Count -eq 2) }
                 [pscustomobject]@{ Check = 'SSH forwards only to 127.0.0.1:3389'; Passed = (($effective -contains 'allowtcpforwarding local') -and ($effective -contains 'permitopen 127.0.0.1:3389')) }
                 [pscustomobject]@{ Check = "$WindowsUser may sign in over Remote Desktop (administrator or Remote Desktop Users)"; Passed = ($isAdmin -or $inRdpUsers) }
             )
@@ -336,10 +398,17 @@ try {
                 $label = if ($check.Passed) { 'PASS' } else { 'FAIL' }
                 Write-Host "$label - $($check.Check)"
             }
-            $rdpSummary = if (@($rdpChecks | Where-Object { -not $_.Passed }).Count) { 'Enabled, with failed checks (see report)' } else { 'Local checks passed - tunnel and sign-in still need a Mac test' }
+            # The first five are safety/function checks: any failure rolls Remote Desktop back. The last (sign-in right) is advice only.
+            $fatal = @($rdpChecks[0..4] | Where-Object { -not $_.Passed })
+            if ($fatal.Count) { throw "Remote Desktop checks failed: $(($fatal | ForEach-Object Check) -join '; ')" }
+            $rdpSummary = if ($rdpChecks[5].Passed) { 'Local checks passed - tunnel and sign-in still need a Mac test' } else { 'Enabled, but this user is neither an administrator nor in Remote Desktop Users' }
             $state['RdpStatus'] = $rdpSummary
         } catch {
-            $rdpSummary = "NOT enabled: $($_.Exception.Message)"
+            $rdpFailure = $_.Exception.Message
+            try {
+                if ($state['Rdp']) { Restore-OfficeRdp $state['Rdp']; $rdpFailure += ' Remote Desktop was rolled back to its earlier state.' }
+            } catch { $rdpFailure += " ROLLBACK FAILED ($($_.Exception.Message)); run disable-office-ssh.ps1 and review Remote Desktop." }
+            $rdpSummary = "NOT enabled: $rdpFailure"
             $state['RdpStatus'] = $rdpSummary
             Write-Host "RDP $rdpSummary" -ForegroundColor Yellow
         }
