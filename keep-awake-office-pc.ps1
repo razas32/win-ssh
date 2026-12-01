@@ -15,8 +15,9 @@ $settings = @(
     @{ Name = 'Hibernate after';       Sub = '238c9fa8-0aad-41ed-83f4-97be242c8f20'; Id = '9d7815a6-7ee4-497e-8888-515a05f02364'; Keep = 0 },
     @{ Name = 'Wi-Fi power saving';    Sub = '19cbb8fa-5279-450e-9fac-8a3d5fedd0c1'; Id = '12bbebe6-58d6-4636-95bb-3217ef867c1a'; Keep = 0 }
 )
-# The saved-state file steers privileged changes on -Revert, so only trust it when SYSTEM/Administrators alone control it.
-function Protect-AdminFile([string]$Path, [switch]$Directory) {
+# The saved-state file steers privileged changes on -Revert, so it is only trusted when SYSTEM/Administrators alone control it.
+# Admin-only security descriptor, applied AT CREATION so there is no window where another user could get in.
+function New-AdminAcl([switch]$Directory) {
     $acl = if ($Directory) { [Security.AccessControl.DirectorySecurity]::new() } else { [Security.AccessControl.FileSecurity]::new() }
     $acl.SetAccessRuleProtection($true, $false)
     $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
@@ -25,7 +26,7 @@ function Protect-AdminFile([string]$Path, [switch]$Directory) {
         $rule = if ($Directory) { [Security.AccessControl.FileSystemAccessRule]::new($id, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow') } else { [Security.AccessControl.FileSystemAccessRule]::new($id, 'FullControl', 'Allow') }
         $acl.AddAccessRule($rule)
     }
-    Set-Acl -LiteralPath $Path -AclObject $acl
+    $acl
 }
 function Test-TrustedAdminPath([string]$Path) {
     if ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }   # no symlinks/junctions
@@ -57,8 +58,8 @@ if (-not $Revert) {
     if (Test-Path -LiteralPath $root) {
         if (-not (Test-TrustedAdminPath $root)) { throw "$root can be changed by non-administrators (or is a link); refusing to continue." }
     } else {
-        New-Item -ItemType Directory -Path $root | Out-Null
-        Protect-AdminFile $root -Directory
+        [void][IO.Directory]::CreateDirectory($root, (New-AdminAcl -Directory))
+        if (-not (Test-TrustedAdminPath $root)) { throw "$root was not created with administrator-only permissions; refusing to continue." }
     }
     $before = [ordered]@{ Time = (Get-Date).ToString('o'); Plan = ''; Values = @(); Adapters = @() }
     $before.Plan = (powercfg /getactivescheme | Out-String).Trim()
@@ -71,8 +72,11 @@ if (-not $Revert) {
         $pm = Get-NetAdapterPowerManagement -Name $a.Name -ErrorAction SilentlyContinue
         if ($pm) { $before.Adapters += [ordered]@{ Name = $a.Name; AllowOff = "$($pm.AllowComputerToTurnOffDevice)" } }
     }
-    $before | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $saved -Encoding UTF8       # saved BEFORE anything changes
-    Protect-AdminFile $saved
+    # saved BEFORE anything changes: CreateNew refuses an existing file, and the admin-only ACL is part of the creation
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($before | ConvertTo-Json -Depth 6))
+    $fs = [IO.FileStream]::new($saved, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]'Write,ReadPermissions', [IO.FileShare]::None, 4096, [IO.FileOptions]::None, (New-AdminAcl))
+    try { $fs.Write($bytes, 0, $bytes.Length) } finally { $fs.Dispose() }
+    if (-not (Test-TrustedAdminPath $saved)) { Remove-Item -LiteralPath $saved -Force; throw 'Saved-values file did not get administrator-only permissions; nothing was changed.' }
     foreach ($v in $before.Values) {
         $keep = ($settings | Where-Object { $_.Id -eq $v.Id }).Keep
         Set-AcValue $v.Sub $v.Id $keep
