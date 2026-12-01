@@ -247,6 +247,16 @@ try {
     }
     $PublicKey = 'ssh-ed25519 ' + [Convert]::ToBase64String($keyBytes)
     $rdpWanted = [bool]$EnableRdp
+    $rdpSkipped = $null
+    if ($rdpWanted) {
+        # Decide before writing the SSH config: Windows Home cannot host Remote Desktop, so allow no RDP forwarding there.
+        $edition = Get-CimInstance Win32_OperatingSystem
+        if ($edition.Caption -match 'Home' -or $edition.OperatingSystemSKU -in @(98,99,100,101)) {
+            $rdpWanted = $false
+            $rdpSkipped = "NOT enabled: $($edition.Caption) cannot host Remote Desktop. SSH still works; no RDP forwarding was allowed."
+            Write-Host $rdpSkipped -ForegroundColor Yellow
+        }
+    }
     $expectedConfig = Get-OfficeConfig $WindowsUser $MacIP $rdpWanted
     if ($previous) {
         Assert-OfficeRetry $previous $WindowsUser $MacIP $PublicKey $keyFile $config @(
@@ -343,7 +353,7 @@ try {
     Save-Json $state $statePath
 
     # ---- Optional Remote Desktop, loopback only (reached through the SSH tunnel) ----
-    $rdpSummary = 'Not requested'
+    $rdpSummary = if ($rdpSkipped) { $rdpSkipped } else { 'Not requested' }
     if ($rdpWanted) {
         try {
             Write-Stage 'Configuring Remote Desktop for tunnel-only use'
