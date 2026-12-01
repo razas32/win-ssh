@@ -3,7 +3,7 @@
 For Ali's current office setup. Open **Windows PowerShell as administrator** on the
 employee PC, then copy and paste the entire block. Never run setup a second time
 while one is already running. Every command below is pinned to an exact reviewed
-revision (`d6e6453`), so it cannot change underneath you.
+revision (`6966472`), so it cannot change underneath you.
 
 ## Sadiya's PC: find out why SSH would not start (changes nothing)
 
@@ -13,7 +13,7 @@ Run this first. It only reads logs, permissions and service state, then prints t
 scroll up to the sections *Service Control Manager events* and *OpenSSH/Operational*.
 
 ```powershell
-$url = 'https://raw.githubusercontent.com/razas32/win-ssh/d6e6453c91bb600599e0ac00772154ec1f0dcf59/diagnose-office-ssh.ps1'
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/6966472e21a806d3e8a82e4adcd545a494148d49/diagnose-office-ssh.ps1'
 Invoke-WebRequest $url -OutFile "$env:TEMP\diagnose-office-ssh.ps1" -UseBasicParsing
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\diagnose-office-ssh.ps1"
 ```
@@ -21,7 +21,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\diagnose-offi
 ## Set up (or retry) SSH + Remote Desktop
 
 ```powershell
-$url = 'https://raw.githubusercontent.com/razas32/win-ssh/d6e6453c91bb600599e0ac00772154ec1f0dcf59/enable-office-ssh.ps1'
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/6966472e21a806d3e8a82e4adcd545a494148d49/enable-office-ssh.ps1'
 Invoke-WebRequest $url -OutFile "$env:TEMP\enable-office-ssh.ps1" -UseBasicParsing
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\enable-office-ssh.ps1" -EnableRdp -MacIP '192.168.0.36' -PublicKey 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPCRivbQ54fjrWJuI81+yiHzF1zz0RPJJxKxuOawNXT5'
 ```
@@ -41,10 +41,14 @@ before using this on another day or network).
 - Installs Windows' built-in OpenSSH Server, key-only login for exactly one user from
   exactly one IP. Firewall allows only that IP on port 22.
 - With `-EnableRdp`: turns Remote Desktop on **keeping Network Level Authentication**,
-  turns off any firewall rule that would expose RDP to the LAN, and lets that SSH
+  adds firewall Block rules for TCP/UDP 3389 (before enabling it) and turns off any rule
+  that allows it, and lets that SSH
   login forward **only** to the PC's own `127.0.0.1:3389`. This mirrors the 4070
   (RDP through an SSH tunnel), without Tailscale or Google. Windows Home cannot host
   Remote Desktop; the script says so and still sets up SSH.
+- Refuses to read its saved setup if anyone other than SYSTEM/Administrators could have
+  created or edited it, and rolls Remote Desktop back to its original settings if any of
+  its safety checks fail.
 - Does not reboot, sign anyone out, reset passwords, change power settings, or touch email.
 - Saves a log, a Windows install log and a readiness report in
   `C:\ProgramData\ModernRenoSSH\Logs`. If it fails it prints the reason (service
@@ -64,6 +68,12 @@ For Remote Desktop, from the Mac (keep this running, then open Windows App to
 
 ```sh
 ssh -N -L 13389:127.0.0.1:3389 -o IdentitiesOnly=yes -i ~/.ssh/pc1060_ed25519 -l 'WINDOWS_USERNAME' PC_IP
+```
+
+Prove the office network cannot reach Remote Desktop directly. This must fail or time out:
+
+```sh
+nc -zv -w 4 PC_IP 3389
 ```
 
 Remote Desktop needs that Windows account's real password (a PIN does not work, and
