@@ -62,6 +62,15 @@ function Get-RdpAllowRules {
     Get-NetFirewallPortFilter | Where-Object { @($_.LocalPort) -contains '3389' } | Get-NetFirewallRule |
         Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' }
 }
+# A rule can exist yet not be enforced: another firewall product (e.g. Norton 360) can take over from Windows Firewall.
+function Get-FirewallOwners {
+    $names = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction SilentlyContinue | ForEach-Object displayName)
+    if ($names.Count) { $names -join ', ' } else { 'unknown' }
+}
+function Test-RuleEnforced([string[]]$Names) {
+    $rules = @(Get-NetFirewallRule -Name $Names -PolicyStore ActiveStore -ErrorAction SilentlyContinue)
+    ($rules.Count -eq $Names.Count) -and (-not @($rules | Where-Object { $_.PrimaryStatus -ne 'OK' }).Count)
+}
 # Put Remote Desktop back exactly as saved. Used by rollback after a failed RDP step.
 function Restore-OfficeRdp($Rdp) {
     Assert-RdpState $Rdp
@@ -359,6 +368,11 @@ try {
         Write-Host "$label - $($check.Check)"
     }
     if (@($checks | Where-Object { -not $_.Passed }).Count) { throw 'One or more local readiness checks failed. See the saved report.' }
+    if (-not (Test-RuleEnforced @('ModernReno-Office-SSH'))) {
+        $fwWarning = "Windows Firewall is NOT enforcing the single-Mac SSH rule (firewall in control: $(Get-FirewallOwners)). Port 22 may be reachable from the office network; SSH itself still only accepts $WindowsUser from $MacIP with your key."
+        Write-Host "WARN - $fwWarning" -ForegroundColor Yellow
+        $report['FirewallWarning'] = $fwWarning
+    }
     $state.Status = 'Local checks passed'
     Save-Json $state $statePath
 
@@ -387,6 +401,10 @@ try {
                 Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
                 New-NetFirewallRule -Name $ruleName -DisplayName "Modern Reno RDP - block network ($proto)" -Enabled True `
                     -Direction Inbound -Protocol $proto -Action Block -LocalPort 3389 -Profile Any | Out-Null
+            }
+            Start-Sleep -Seconds 2
+            if (-not (Test-RuleEnforced @('ModernReno-Office-RDP-Block-TCP', 'ModernReno-Office-RDP-Block-UDP'))) {
+                throw "Windows Firewall rules are not being enforced on this PC (firewall in control: $(Get-FirewallOwners)). Remote Desktop would be reachable from the office network, so it was not enabled."
             }
             @(Get-RdpAllowRules) | Disable-NetFirewallRule
             Set-ItemProperty -LiteralPath $tsKey -Name fDenyTSConnections -Value 0 -Type DWord

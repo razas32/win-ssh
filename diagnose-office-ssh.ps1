@@ -27,6 +27,9 @@ try {
     "Servicing processes running: " + $(@(Get-Process -Name dism,dismhost,TiWorker,TrustedInstaller -EA SilentlyContinue | ForEach-Object Name | Sort-Object -Unique) -join ', ')
     $dismMain = Join-Path $env:WINDIR 'Logs\DISM\dism.log'
     if (Test-Path $dismMain) { '--- Windows dism.log (last 12 lines) ---'; Get-Content $dismMain -Tail 12 }
+    '--- firewall: who is in control, and are our rules enforced? ---'
+    "Registered firewall product(s): " + ((Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction SilentlyContinue | ForEach-Object displayName) -join ', ')
+    Get-NetFirewallRule -Name 'ModernReno-*' -PolicyStore ActiveStore -ErrorAction SilentlyContinue | ForEach-Object { "{0}: enabled={1} PrimaryStatus={2}  (OK = enforced; Inactive = not enforced)" -f $_.Name, $_.Enabled, $_.PrimaryStatus }
     '--- sshd service ---'
     Get-CimInstance Win32_Service -Filter "Name='sshd'" | Select-Object State, StartMode, StartName, ExitCode, ServiceSpecificExitCode, PathName | Format-List | Out-Host
     '--- config check as this administrator (sshd -t) ---'
