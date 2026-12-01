@@ -285,7 +285,15 @@ try {
     if (-not $previous -and $featureState -ne 'NotPresent') {
         throw 'An existing or pending SSH feature was found without our setup marker. Review it first.'
     }
-    if ($featureState -notin @('Installed','NotPresent')) {
+    if ($featureState -eq 'Staged') {
+        # Files are in Windows' component store but the feature is not installed. Install from them unless Windows wants a restart first.
+        $pendingKeys = @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending',
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired',
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\PackagesPending') | Where-Object { Test-Path $_ }
+        if ($pendingKeys.Count) { throw 'Windows has the SSH feature staged AND a restart pending. Save work, restart this PC yourself, then run this again. No restart was performed and nothing was changed.' }
+        Write-Stage 'SSH feature is staged (not installed) and no restart is pending; installing from the staged files'
+    } elseif ($featureState -notin @('Installed','NotPresent')) {
         throw "Windows reports the SSH feature as '$featureState', so an earlier install did not finish (often it needs a restart). Run diagnose-office-ssh.ps1 to check for a pending restart; if one is pending, save work, restart this PC yourself, then run this again. No restart was performed and nothing was changed."
     }
     $sshDir = Join-Path $env:WINDIR 'System32\OpenSSH'

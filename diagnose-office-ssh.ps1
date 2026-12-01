@@ -30,8 +30,7 @@ try {
     '--- sshd service ---'
     Get-CimInstance Win32_Service -Filter "Name='sshd'" | Select-Object State, StartMode, StartName, ExitCode, ServiceSpecificExitCode, PathName | Format-List | Out-Host
     '--- config check as this administrator (sshd -t) ---'
-    & "$sshDir\sshd.exe" -t -f $config 2>&1 | Out-Host
-    "exit code: $LASTEXITCODE"
+    if (Test-Path "$sshDir\sshd.exe") { & "$sshDir\sshd.exe" -t -f $config 2>&1 | Out-Host; "exit code: $LASTEXITCODE" } else { 'sshd.exe is not present: the SSH server feature is not installed yet.' }
     '--- OpenSSH/Operational events (48h) ---'
     Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = $since } -MaxEvents 20 -ErrorAction SilentlyContinue |
         Select-Object TimeCreated, Id, LevelDisplayName, Message | Format-List | Out-Host
