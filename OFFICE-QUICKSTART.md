@@ -3,7 +3,7 @@
 For Ali's current office setup. Open **Windows PowerShell as administrator** on the
 employee PC, then copy and paste the entire block. Never run setup a second time
 while one is already running. Every command below is pinned to an exact reviewed
-revision (`1caa950`), so it cannot change underneath you.
+revision (`89da166`), so it cannot change underneath you.
 
 ## Sadiya's PC: find out why SSH would not start (changes nothing)
 
@@ -13,7 +13,7 @@ Run this first. It only reads logs, permissions and service state, then prints t
 scroll up to the sections *Service Control Manager events* and *OpenSSH/Operational*.
 
 ```powershell
-$url = 'https://raw.githubusercontent.com/razas32/win-ssh/1caa950d2faf9454598ccd98467a0dd8617df922/diagnose-office-ssh.ps1'
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/89da166ee7b3df25fb079a23f78d2b8ce13cf98c/diagnose-office-ssh.ps1'
 Invoke-WebRequest $url -OutFile "$env:TEMP\diagnose-office-ssh.ps1" -UseBasicParsing
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\diagnose-office-ssh.ps1"
 ```
@@ -21,7 +21,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\diagnose-offi
 ## Set up (or retry) SSH + Remote Desktop
 
 ```powershell
-$url = 'https://raw.githubusercontent.com/razas32/win-ssh/1caa950d2faf9454598ccd98467a0dd8617df922/enable-office-ssh.ps1'
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/89da166ee7b3df25fb079a23f78d2b8ce13cf98c/enable-office-ssh.ps1'
 Invoke-WebRequest $url -OutFile "$env:TEMP\enable-office-ssh.ps1" -UseBasicParsing
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\enable-office-ssh.ps1" -EnableRdp -MacIP '192.168.0.36' -PublicKey 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPCRivbQ54fjrWJuI81+yiHzF1zz0RPJJxKxuOawNXT5'
 ```
