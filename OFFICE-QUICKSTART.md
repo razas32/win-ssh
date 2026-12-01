@@ -1,32 +1,78 @@
-# Office PC setup — copy this command
+# Office PC setup — copy these commands
 
-For Ali's current office setup. Open **Windows PowerShell as administrator**,
-then copy and paste the entire block below. Do not run this a second time while
-an installation is already running.
+For Ali's current office setup. Open **Windows PowerShell as administrator** on the
+employee PC, then copy and paste the entire block. Never run setup a second time
+while one is already running. Every command below is pinned to an exact reviewed
+revision (`d6e6453`), so it cannot change underneath you.
+
+## Sadiya's PC: find out why SSH would not start (changes nothing)
+
+Her earlier run ended with *Failed to start service 'OpenSSH SSH Server (sshd)'*.
+Run this first. It only reads logs, permissions and service state, then prints them
+(also saved to `%TEMP%\office-ssh-diagnose.txt`). Take a photo of the screen, or
+scroll up to the sections *Service Control Manager events* and *OpenSSH/Operational*.
 
 ```powershell
-$url = 'https://raw.githubusercontent.com/razas32/win-ssh/a61a73147e58051a64311e1a15a2dcb38dc39f38/enable-office-ssh.ps1'
-Invoke-WebRequest $url -OutFile "$env:TEMP\enable-office-ssh.ps1" -UseBasicParsing
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\enable-office-ssh.ps1" -MacIP '192.168.0.36' -PublicKey 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPCRivbQ54fjrWJuI81+yiHzF1zz0RPJJxKxuOawNXT5'
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/d6e6453c91bb600599e0ac00772154ec1f0dcf59/diagnose-office-ssh.ps1'
+Invoke-WebRequest $url -OutFile "$env:TEMP\diagnose-office-ssh.ps1" -UseBasicParsing
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\diagnose-office-ssh.ps1"
 ```
 
-When prompted, enter that employee's **local Windows username**, not their email.
-For example, if their normal Windows terminal shows `OFFICE-PC\marilyn` when
-running `whoami`, enter `marilyn`. If elevation used a different administrator
-account, use the employee's account rather than that administrator's name.
+## Set up (or retry) SSH + Remote Desktop
 
-This command contains a **public** SSH key. The matching private key stays on
-Ali's Mac. It allows SSH only from the Mac's current office IP, `192.168.0.36`.
-If the Mac changes networks or IP addresses, verify and update that value before
-using this command on another PC.
+```powershell
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/d6e6453c91bb600599e0ac00772154ec1f0dcf59/enable-office-ssh.ps1'
+Invoke-WebRequest $url -OutFile "$env:TEMP\enable-office-ssh.ps1" -UseBasicParsing
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\enable-office-ssh.ps1" -EnableRdp -MacIP '192.168.0.36' -PublicKey 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPCRivbQ54fjrWJuI81+yiHzF1zz0RPJJxKxuOawNXT5'
+```
 
-Windows may take several minutes to install the SSH feature. Progress appears
-when Windows reports it. Leave the PowerShell window open until it finishes.
-The script does not request a reboot or logout, or change email settings.
+Leave `-EnableRdp` off the command for SSH only. When prompted, enter the employee's
+**local Windows username**, not their email (e.g. if `whoami` shows `OFFICE-PC\marilyn`,
+enter `marilyn`). **On a retry it reuses the saved username and asks nothing.** It
+retries only this script's own earlier setup and refuses to touch any other SSH
+configuration.
 
-When it finishes, note the Windows username, PC IP address, and host fingerprint
-shown. Test the connection from the Mac before leaving the PC. This sets up
-terminal/file-transfer access; email exports are a separate step.
+This is a public key; the private key stays on the Mac. Access is allowed only from
+the Mac's current office IP, `192.168.0.36` (re-check with `ipconfig getifaddr en0`
+before using this on another day or network).
 
-See [the README](README.md#office-pc-ssh-only) for requirements and how to revoke
-access.
+### What it does and leaves alone
+
+- Installs Windows' built-in OpenSSH Server, key-only login for exactly one user from
+  exactly one IP. Firewall allows only that IP on port 22.
+- With `-EnableRdp`: turns Remote Desktop on **keeping Network Level Authentication**,
+  turns off any firewall rule that would expose RDP to the LAN, and lets that SSH
+  login forward **only** to the PC's own `127.0.0.1:3389`. This mirrors the 4070
+  (RDP through an SSH tunnel), without Tailscale or Google. Windows Home cannot host
+  Remote Desktop; the script says so and still sets up SSH.
+- Does not reboot, sign anyone out, reset passwords, change power settings, or touch email.
+- Saves a log, a Windows install log and a readiness report in
+  `C:\ProgramData\ModernRenoSSH\Logs`. If it fails it prints the reason (service
+  events, exit codes, file permissions) and turns the new SSH access back off.
+
+### Reading the result
+
+`LOCAL SSH CHECKS PASSED` means the PC's own settings look right. It does **not**
+prove the Wi-Fi path or your key works. Before leaving the PC, test from the Mac:
+
+```sh
+ssh -o IdentitiesOnly=yes -i ~/.ssh/pc1060_ed25519 -l 'WINDOWS_USERNAME' PC_IP
+```
+
+For Remote Desktop, from the Mac (keep this running, then open Windows App to
+`127.0.0.1:13389` and sign in with the employee's Windows password):
+
+```sh
+ssh -N -L 13389:127.0.0.1:3389 -o IdentitiesOnly=yes -i ~/.ssh/pc1060_ed25519 -l 'WINDOWS_USERNAME' PC_IP
+```
+
+Remote Desktop needs that Windows account's real password (a PIN does not work, and
+nothing here resets it). Signing in over Remote Desktop **locks or signs out whoever is
+sitting at the PC**; for work while employees keep working, use SSH.
+
+### Undo
+
+`disable-office-ssh.ps1` (run as administrator) turns SSH off and puts Remote Desktop
+back exactly as it was. It is access revocation, not a full uninstall.
+
+See [the README](README.md#office-pc-ssh-only) for requirements.

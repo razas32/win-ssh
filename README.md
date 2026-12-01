@@ -49,7 +49,10 @@ administrator account used only for elevation.
 The script installs Microsoft's Windows OpenSSH optional feature, enables
 key-only access for exactly that account and source IP, and prints PC addresses
 and a host-key fingerprint to compare on first connection. It refuses an
-existing SSH installation rather than rewriting it. The key grants the selected
+existing SSH installation it did not create, but can retry its own earlier
+setup (same user, Mac IP and key) after a failure. It writes a log, a Windows
+install log and a PASS/FAIL readiness report to
+`C:\ProgramData\ModernRenoSSH\Logs`. The key grants the selected
 account's Windows permissions, including administrator rights if that account is
 an administrator. No new Windows account is created or password changed.
 
@@ -60,6 +63,15 @@ ssh -o IdentitiesOnly=yes -i ~/.ssh/YOUR_KEY -l 'WINDOWS_USERNAME' PC_IP
 ```
 
 The installer can take several minutes while Windows downloads the feature.
+Add `-EnableRdp` to also enable Windows Remote Desktop for tunnel-only use: NLA
+stays on, rules exposing RDP to the LAN are disabled (the original state is saved
+in `setup.json`), and the SSH key may forward only to `127.0.0.1:3389`. From the Mac,
+`ssh -N -L 13389:127.0.0.1:3389 ...` then connect to `127.0.0.1:13389`. It needs
+Windows Pro or better and the account's real password, and it locks the
+employee's console session; use SSH alone for background work.
+`diagnose-office-ssh.ps1` is a read-only report for a failed service start.
+Copy-paste commands pinned to a reviewed revision are in `OFFICE-QUICKSTART.md`.
+
 It does not install Tailscale, change power settings/adapters, reboot, log out
 the employee, or change mail settings. The firewall uses all Windows network
 profiles but allows only the supplied IP; SSH also checks that IP. No router
@@ -75,9 +87,9 @@ complete mailbox backup. Test connectivity before leaving the employee PC.
 
 To revoke access, run `disable-office-ssh.ps1` as administrator. It stops and
 disables SSH and its installation firewall rules, leaving the installed feature,
-configuration and key files for review. Setup failure also attempts to disable
-SSH; a Windows Update failure may need administrator repair. This is access
-revocation, not full uninstallation. Do not rerun setup on an existing install.
+configuration and key files for review, and restores Remote Desktop to its saved
+earlier state. Setup failure also attempts to disable SSH; a Windows Update failure
+may need administrator repair. This is access revocation, not full uninstallation.
 
 Implementation references: [Windows OpenSSH installation](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse),
 [server configuration](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration),
