@@ -3,7 +3,7 @@
 For Ali's current office setup. Open **Windows PowerShell as administrator** on the
 employee PC, then copy and paste the entire block. Never run setup a second time
 while one is already running. Every command below is pinned to an exact reviewed
-revision (`89da166`), so it cannot change underneath you.
+revision (`a5c56e7`), so it cannot change underneath you.
 
 ## Sadiya's PC: find out why SSH would not start (changes nothing)
 
@@ -13,7 +13,7 @@ Run this first. It only reads logs, permissions and service state, then prints t
 scroll up to the sections *Service Control Manager events* and *OpenSSH/Operational*.
 
 ```powershell
-$url = 'https://raw.githubusercontent.com/razas32/win-ssh/89da166ee7b3df25fb079a23f78d2b8ce13cf98c/diagnose-office-ssh.ps1'
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/a5c56e71b0ae3d452d81ada5e96e2a887823c13d/diagnose-office-ssh.ps1'
 Invoke-WebRequest $url -OutFile "$env:TEMP\diagnose-office-ssh.ps1" -UseBasicParsing
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\diagnose-office-ssh.ps1"
 ```
@@ -21,7 +21,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\diagnose-offi
 ## Set up (or retry) SSH + Remote Desktop
 
 ```powershell
-$url = 'https://raw.githubusercontent.com/razas32/win-ssh/89da166ee7b3df25fb079a23f78d2b8ce13cf98c/enable-office-ssh.ps1'
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/a5c56e71b0ae3d452d81ada5e96e2a887823c13d/enable-office-ssh.ps1'
 Invoke-WebRequest $url -OutFile "$env:TEMP\enable-office-ssh.ps1" -UseBasicParsing
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\enable-office-ssh.ps1" -EnableRdp -MacIP '192.168.0.36' -PublicKey 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPCRivbQ54fjrWJuI81+yiHzF1zz0RPJJxKxuOawNXT5'
 ```
@@ -53,6 +53,13 @@ before using this on another day or network).
 - Saves a log, a Windows install log and a readiness report in
   `C:\ProgramData\ModernRenoSSH\Logs`. If it fails it prints the reason (service
   events, exit codes, file permissions) and turns the new SSH access back off.
+
+### If it stops with "Windows reports ... Staged" (or InstallPending)
+
+An earlier install on that PC did not finish, and Windows may need a restart. Nothing was
+changed and no restart was done. Run the diagnose command above on that PC: it shows
+the feature state and whether a restart is pending. If one is pending, save work, restart
+the PC yourself (with the employee's OK), then run the setup command again.
 
 ### Reading the result
 
