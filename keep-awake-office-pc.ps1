@@ -15,6 +15,30 @@ $settings = @(
     @{ Name = 'Hibernate after';       Sub = '238c9fa8-0aad-41ed-83f4-97be242c8f20'; Id = '9d7815a6-7ee4-497e-8888-515a05f02364'; Keep = 0 },
     @{ Name = 'Wi-Fi power saving';    Sub = '19cbb8fa-5279-450e-9fac-8a3d5fedd0c1'; Id = '12bbebe6-58d6-4636-95bb-3217ef867c1a'; Keep = 0 }
 )
+# The saved-state file steers privileged changes on -Revert, so only trust it when SYSTEM/Administrators alone control it.
+function Protect-AdminFile([string]$Path, [switch]$Directory) {
+    $acl = if ($Directory) { [Security.AccessControl.DirectorySecurity]::new() } else { [Security.AccessControl.FileSecurity]::new() }
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+        $id = [Security.Principal.SecurityIdentifier]::new($sid)
+        $rule = if ($Directory) { [Security.AccessControl.FileSystemAccessRule]::new($id, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow') } else { [Security.AccessControl.FileSystemAccessRule]::new($id, 'FullControl', 'Allow') }
+        $acl.AddAccessRule($rule)
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+function Test-TrustedAdminPath([string]$Path) {
+    if ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }   # no symlinks/junctions
+    $trusted = @('S-1-5-18', 'S-1-5-32-544') + @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue | ForEach-Object { $_.SID.Value })
+    $acl = Get-Acl -LiteralPath $Path
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { return $false }
+    $writeMask = [int][Security.AccessControl.FileSystemRights]'WriteData,AppendData,WriteExtendedAttributes,WriteAttributes,Delete,DeleteSubdirectoriesAndFiles,ChangePermissions,TakeOwnership' -bor 0x40000000 -bor 0x10000000 -bor 0x02000000
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne 'Allow') { continue }
+        if ((([int]$rule.FileSystemRights) -band $writeMask) -ne 0 -and $rule.IdentityReference.Value -notin $trusted) { return $false }
+    }
+    $true
+}
 function Get-AcSeconds($Sub, $Id) {
     $out = powercfg /query SCHEME_CURRENT $Sub $Id 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) { return $null }                      # setting does not exist on this PC
@@ -30,7 +54,12 @@ $wifi = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object 
 
 if (-not $Revert) {
     if (Test-Path $saved) { throw "Already applied (original values saved in $saved). Run with -Revert first if you want to change it." }
-    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    if (Test-Path -LiteralPath $root) {
+        if (-not (Test-TrustedAdminPath $root)) { throw "$root can be changed by non-administrators (or is a link); refusing to continue." }
+    } else {
+        New-Item -ItemType Directory -Path $root | Out-Null
+        Protect-AdminFile $root -Directory
+    }
     $before = [ordered]@{ Time = (Get-Date).ToString('o'); Plan = ''; Values = @(); Adapters = @() }
     $before.Plan = (powercfg /getactivescheme | Out-String).Trim()
     foreach ($s in $settings) {
@@ -43,6 +72,7 @@ if (-not $Revert) {
         if ($pm) { $before.Adapters += [ordered]@{ Name = $a.Name; AllowOff = "$($pm.AllowComputerToTurnOffDevice)" } }
     }
     $before | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $saved -Encoding UTF8       # saved BEFORE anything changes
+    Protect-AdminFile $saved
     foreach ($v in $before.Values) {
         $keep = ($settings | Where-Object { $_.Id -eq $v.Id }).Keep
         Set-AcValue $v.Sub $v.Id $keep
@@ -55,6 +85,7 @@ if (-not $Revert) {
     Write-Host "`nDone. Original values saved in $saved. Undo: run this script with -Revert."
 } else {
     if (-not (Test-Path $saved)) { throw 'Nothing to revert: no saved original values found.' }
+    if (-not ((Test-TrustedAdminPath $root) -and (Test-TrustedAdminPath $saved))) { throw "$root or the saved file can be changed by non-administrators (or is a link); nothing was restored. Review the power settings by hand." }
     $before = Get-Content $saved -Raw | ConvertFrom-Json
     foreach ($v in @($before.Values)) {
         if ($v.Sub -notmatch '^[0-9a-f-]{36}$' -or $v.Id -notmatch '^[0-9a-f-]{36}$' -or $v.Ac -isnot [int] -and $v.Ac -isnot [long]) { throw 'Saved values are not in the expected format; nothing was restored.' }
@@ -62,7 +93,7 @@ if (-not $Revert) {
         Write-Host ("restore {0}: -> {1}" -f $v.Name, $v.Ac)
     }
     foreach ($a in @($before.Adapters)) {
-        if ($a.AllowOff -eq 'Enabled') { Enable-NetAdapterPowerManagement -Name $a.Name -NoRestart -ErrorAction Continue }
+        if ($a.AllowOff -eq 'Enabled' -and (Get-NetAdapter -Physical -Name "$($a.Name)" -ErrorAction SilentlyContinue)) { Enable-NetAdapterPowerManagement -Name $a.Name -NoRestart -ErrorAction Continue }
     }
     powercfg /setactive SCHEME_CURRENT
     Remove-Item -LiteralPath $saved
