@@ -3,7 +3,7 @@
 For Ali's current office setup. Open **Windows PowerShell as administrator** on the
 employee PC, then copy and paste the entire block. Never run setup a second time
 while one is already running. Every command below is pinned to an exact reviewed
-revision (`a5c56e7`), so it cannot change underneath you.
+revision (`e41ef03`), so it cannot change underneath you.
 
 ## Any PC where setup stops or fails: find out why (changes nothing)
 
@@ -15,7 +15,7 @@ Take a photo of the top of the screen, especially *SSH feature* and *pending res
 servicing evidence*, plus *Service Control Manager events* and *OpenSSH/Operational* if shown.
 
 ```powershell
-$url = 'https://raw.githubusercontent.com/razas32/win-ssh/a5c56e71b0ae3d452d81ada5e96e2a887823c13d/diagnose-office-ssh.ps1'
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/e41ef031a7e9194cc58a75d6cbeaf2a992a2c235/diagnose-office-ssh.ps1'
 Invoke-WebRequest $url -OutFile "$env:TEMP\diagnose-office-ssh.ps1" -UseBasicParsing
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\diagnose-office-ssh.ps1"
 ```
@@ -23,7 +23,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\diagnose-offi
 ## Set up (or retry) SSH + Remote Desktop
 
 ```powershell
-$url = 'https://raw.githubusercontent.com/razas32/win-ssh/a5c56e71b0ae3d452d81ada5e96e2a887823c13d/enable-office-ssh.ps1'
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/e41ef031a7e9194cc58a75d6cbeaf2a992a2c235/enable-office-ssh.ps1'
 Invoke-WebRequest $url -OutFile "$env:TEMP\enable-office-ssh.ps1" -UseBasicParsing
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\enable-office-ssh.ps1" -EnableRdp -MacIP '192.168.0.36' -PublicKey 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPCRivbQ54fjrWJuI81+yiHzF1zz0RPJJxKxuOawNXT5'
 ```
@@ -58,10 +58,11 @@ before using this on another day or network).
 
 ### If it stops with "Windows reports ... Staged" (or InstallPending)
 
-An earlier install on that PC did not finish, and Windows may need a restart. Nothing was
-changed and no restart was done. Run the diagnose command above on that PC: it shows
-the feature state and whether a restart is pending. If one is pending, save work, restart
-the PC yourself (with the employee's OK), then run the setup command again.
+*Staged* means Windows has the SSH files but did not finish installing. The setup script now
+installs from those files when no restart is pending, and says so. If it stops saying a
+restart IS pending: save work, restart the PC yourself (with the employee's OK), and run the
+setup command again. Run the diagnose command above any time to see the feature state and
+restart evidence. Nothing is restarted for you.
 
 ### Reading the result
 
