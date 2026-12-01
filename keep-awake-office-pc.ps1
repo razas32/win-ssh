@@ -1,0 +1,70 @@
+# Windows PowerShell 5.1, run as Administrator.
+# Keeps this PC reachable while it is PLUGGED IN: no sleep, no hibernate, Wi-Fi adapter never powered down to save energy.
+# The screen can still turn off. Battery behaviour is untouched. The original values are saved; -Revert puts them back.
+[CmdletBinding()]
+param([switch]$Revert)
+$ErrorActionPreference = 'Stop'
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run Windows PowerShell as administrator.' }
+
+$root = Join-Path $env:ProgramData 'ModernRenoSSH'
+$saved = Join-Path $root 'power-before.json'
+# GUIDs: SUB_SLEEP / sleep after, hibernate after; wireless adapter power saving mode (0 = maximum performance)
+$settings = @(
+    @{ Name = 'Sleep after';           Sub = '238c9fa8-0aad-41ed-83f4-97be242c8f20'; Id = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da'; Keep = 0 },
+    @{ Name = 'Hibernate after';       Sub = '238c9fa8-0aad-41ed-83f4-97be242c8f20'; Id = '9d7815a6-7ee4-497e-8888-515a05f02364'; Keep = 0 },
+    @{ Name = 'Wi-Fi power saving';    Sub = '19cbb8fa-5279-450e-9fac-8a3d5fedd0c1'; Id = '12bbebe6-58d6-4636-95bb-3217ef867c1a'; Keep = 0 }
+)
+function Get-AcSeconds($Sub, $Id) {
+    $out = powercfg /query SCHEME_CURRENT $Sub $Id 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { return $null }                      # setting does not exist on this PC
+    $v = [regex]::Matches($out, '0x[0-9a-fA-F]{8}')
+    if ($v.Count -lt 2) { return $null }
+    [Convert]::ToInt32($v[$v.Count - 2].Value, 16)                 # second to last = current AC, last = current DC
+}
+function Set-AcValue($Sub, $Id, [int]$Value) {
+    powercfg /setacvalueindex SCHEME_CURRENT $Sub $Id $Value
+    if ($LASTEXITCODE -ne 0) { throw "powercfg could not set $Id" }
+}
+$wifi = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and ($_.PhysicalMediaType -match '802.11|Native 802.11' -or $_.InterfaceDescription -match 'Wireless|Wi-?Fi') })
+
+if (-not $Revert) {
+    if (Test-Path $saved) { throw "Already applied (original values saved in $saved). Run with -Revert first if you want to change it." }
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    $before = [ordered]@{ Time = (Get-Date).ToString('o'); Plan = ''; Values = @(); Adapters = @() }
+    $before.Plan = (powercfg /getactivescheme | Out-String).Trim()
+    foreach ($s in $settings) {
+        $cur = Get-AcSeconds $s.Sub $s.Id
+        if ($null -eq $cur) { Write-Host "skip   $($s.Name): not available on this PC"; continue }
+        $before.Values += [ordered]@{ Name = $s.Name; Sub = $s.Sub; Id = $s.Id; Ac = $cur }
+    }
+    foreach ($a in $wifi) {
+        $pm = Get-NetAdapterPowerManagement -Name $a.Name -ErrorAction SilentlyContinue
+        if ($pm) { $before.Adapters += [ordered]@{ Name = $a.Name; AllowOff = "$($pm.AllowComputerToTurnOffDevice)" } }
+    }
+    $before | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $saved -Encoding UTF8       # saved BEFORE anything changes
+    foreach ($v in $before.Values) {
+        $keep = ($settings | Where-Object { $_.Id -eq $v.Id }).Keep
+        Set-AcValue $v.Sub $v.Id $keep
+        Write-Host ("set    {0}: {1} -> {2} (plugged in)" -f $v.Name, $v.Ac, $keep)
+    }
+    foreach ($a in $before.Adapters) {
+        if ($a.AllowOff -eq 'Enabled') { Disable-NetAdapterPowerManagement -Name $a.Name -NoRestart -ErrorAction Stop; Write-Host "set    $($a.Name): may no longer be powered off to save energy" }
+    }
+    powercfg /setactive SCHEME_CURRENT
+    Write-Host "`nDone. Original values saved in $saved. Undo: run this script with -Revert."
+} else {
+    if (-not (Test-Path $saved)) { throw 'Nothing to revert: no saved original values found.' }
+    $before = Get-Content $saved -Raw | ConvertFrom-Json
+    foreach ($v in @($before.Values)) {
+        if ($v.Sub -notmatch '^[0-9a-f-]{36}$' -or $v.Id -notmatch '^[0-9a-f-]{36}$' -or $v.Ac -isnot [int] -and $v.Ac -isnot [long]) { throw 'Saved values are not in the expected format; nothing was restored.' }
+        Set-AcValue $v.Sub $v.Id ([int]$v.Ac)
+        Write-Host ("restore {0}: -> {1}" -f $v.Name, $v.Ac)
+    }
+    foreach ($a in @($before.Adapters)) {
+        if ($a.AllowOff -eq 'Enabled') { Enable-NetAdapterPowerManagement -Name $a.Name -NoRestart -ErrorAction Continue }
+    }
+    powercfg /setactive SCHEME_CURRENT
+    Remove-Item -LiteralPath $saved
+    Write-Host 'Original power settings restored.'
+}
