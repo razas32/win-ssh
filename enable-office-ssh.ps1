@@ -4,7 +4,7 @@
 param([string]$PublicKey, [string]$MacIP, [string]$WindowsUser)
 
 $ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
+$ProgressPreference = 'Continue'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -66,12 +66,14 @@ if ((Get-WindowsCapability -Online -Name $capability).State -eq 'Installed') {
     throw 'OpenSSH feature is already installed but no service was found. Repair/review that installation first.'
 }
 Write-Host "Installing SSH for '$WindowsUser', allowed only from $MacIP. Windows Update may take several minutes."
+Write-Host 'Windows installation progress will appear when available; it may pause while checking or downloading.'
 New-Item -ItemType Directory -Path $root | Out-Null
 Protect-AdminFile $root -Directory
 $state = [ordered]@{ User = $WindowsUser; MacIP = $MacIP; Started = (Get-Date).ToString('o'); Status = 'Installing' }
 $state | ConvertTo-Json | Set-Content (Join-Path $root 'setup.json') -Encoding UTF8
 try {
     $result = Add-WindowsCapability -Online -Name $capability
+    Write-Host 'Windows finished the feature-installation step. Configuring SSH access...'
     # Windows creates this broad rule during feature installation. Our rule is narrower.
     Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue | Disable-NetFirewallRule
     if ($result.RestartNeeded) { throw 'Windows requires a restart. No restart was performed; SSH has not been enabled.' }
