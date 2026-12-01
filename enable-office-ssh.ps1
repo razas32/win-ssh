@@ -1,7 +1,8 @@
-# Windows PowerShell 5.1, run as Administrator. Fresh installations only.
-# Key-only SSH for one existing local account, from one Mac on the office LAN.
+# Windows PowerShell 5.1, run as Administrator.
+# New installation or retry of this script's own office setup (including the earlier published version).
+# -EnableRdp additionally turns on Windows Remote Desktop for loopback-only use through the SSH tunnel.
 [CmdletBinding()]
-param([string]$PublicKey, [string]$MacIP, [string]$WindowsUser)
+param([string]$PublicKey, [string]$MacIP, [string]$WindowsUser, [switch]$EnableRdp)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'Continue'
@@ -10,43 +11,6 @@ $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Open Windows PowerShell with Run as administrator, then run this again.'
 }
-$root = Join-Path $env:ProgramData 'ModernRenoSSH'
-$config = Join-Path $env:ProgramData 'ssh\sshd_config'
-if ((Get-Service sshd -ErrorAction SilentlyContinue) -or (Test-Path $config) -or (Test-Path $root)) {
-    throw 'Existing SSH service/configuration or previous office setup found. Nothing changed; review it before proceeding.'
-}
-if (-not $WindowsUser) {
-    Write-Host "Elevated session: $($identity.Name)"
-    $WindowsUser = Read-Host 'Existing LOCAL Windows username to access (not an email address)'
-}
-$WindowsUser = $WindowsUser.Trim().ToLowerInvariant()
-if ($WindowsUser -notmatch '^[a-z0-9][a-z0-9 ._-]{0,63}$') { throw 'Unsupported local username format.' }
-$account = Get-LocalUser -Name $WindowsUser
-if (-not $account.Enabled) { throw 'That Windows account is disabled.' }
-if (-not $MacIP) { $MacIP = Read-Host "Your Mac's current office Wi-Fi IPv4 address" }
-$MacIP = $MacIP.Trim()
-$ip = $null
-if ($MacIP -notmatch '^\d{1,3}(\.\d{1,3}){3}$' -or
-    -not [Net.IPAddress]::TryParse($MacIP, [ref]$ip) -or
-    $ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) { throw 'Enter one IPv4 address, not a subnet.' }
-$bytes = $ip.GetAddressBytes()
-if (-not ($bytes[0] -eq 10 -or ($bytes[0] -eq 172 -and $bytes[1] -ge 16 -and $bytes[1] -le 31) -or
-    ($bytes[0] -eq 192 -and $bytes[1] -eq 168))) { throw 'Use the Mac private office LAN IP.' }
-$MacIP = $ip.ToString()
-if (-not $PublicKey) { $PublicKey = Read-Host 'Paste the Mac PUBLIC key (one ssh-ed25519 line)' }
-$PublicKey = $PublicKey.Trim()
-if ($PublicKey -notmatch '^ssh-ed25519 ([A-Za-z0-9+/]+={0,2})( [^\r\n]*)?$') {
-    throw 'Expected one ssh-ed25519 PUBLIC key. Never paste a private key.'
-}
-$keyBytes = [Convert]::FromBase64String($Matches[1])
-# An Ed25519 SSH blob is 4+11 bytes for the type, then 4+32 for the key.
-$prefix = '00-00-00-0B-73-73-68-2D-65-64-32-35-35-31-39-00-00-00-20'
-if ($keyBytes.Length -ne 51 -or [BitConverter]::ToString($keyBytes[0..18]) -ne $prefix) {
-    throw 'Invalid Ed25519 key encoding.'
-}
-$PublicKey = 'ssh-ed25519 ' + [Convert]::ToBase64String($keyBytes)
-
-# Protect setup files against editing by unprivileged local users.
 function Protect-AdminFile([string]$Path, [switch]$Directory) {
     $acl = if ($Directory) { [Security.AccessControl.DirectorySecurity]::new() } else { [Security.AccessControl.FileSecurity]::new() }
     $acl.SetAccessRuleProtection($true, $false)
@@ -61,28 +25,15 @@ function Protect-AdminFile([string]$Path, [switch]$Directory) {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-$capability = 'OpenSSH.Server~~~~0.0.1.0'
-if ((Get-WindowsCapability -Online -Name $capability).State -eq 'Installed') {
-    throw 'OpenSSH feature is already installed but no service was found. Repair/review that installation first.'
+function Write-Stage([string]$Message) {
+    Write-Host ("[{0:HH:mm:ss}] {1}" -f (Get-Date), $Message) -ForegroundColor Cyan
 }
-Write-Host "Installing SSH for '$WindowsUser', allowed only from $MacIP. Windows Update may take several minutes."
-Write-Host 'Windows installation progress will appear when available; it may pause while checking or downloading.'
-New-Item -ItemType Directory -Path $root | Out-Null
-Protect-AdminFile $root -Directory
-$state = [ordered]@{ User = $WindowsUser; MacIP = $MacIP; Started = (Get-Date).ToString('o'); Status = 'Installing' }
-$state | ConvertTo-Json | Set-Content (Join-Path $root 'setup.json') -Encoding UTF8
-try {
-    $result = Add-WindowsCapability -Online -Name $capability
-    Write-Host 'Windows finished the feature-installation step. Configuring SSH access...'
-    # Windows creates this broad rule during feature installation. Our rule is narrower.
-    Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue | Disable-NetFirewallRule
-    if ($result.RestartNeeded) { throw 'Windows requires a restart. No restart was performed; SSH has not been enabled.' }
-    $sshDir = Join-Path $env:WINDIR 'System32\OpenSSH'
-    $keyFile = Join-Path $root 'authorized_keys'
-    $PublicKey | Set-Content -LiteralPath $keyFile -Encoding Ascii
-    Protect-AdminFile $keyFile
-    New-Item -ItemType Directory -Path (Split-Path $config) -Force | Out-Null
-    # Fixed global path, with a single allowed user. No shared administrators key file.
+function Save-Json($Object, [string]$Path) { $Object | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Path -Encoding UTF8 }
+function Normalize-Text([string]$Text) { ($Text -replace "`r`n", "`n").Trim() }
+
+# Without RDP forwarding is off. With RDP only the PC's own loopback RDP port may be forwarded.
+function Get-OfficeConfig([string]$User, [string]$AllowedIP, [bool]$Rdp) {
+    $forwarding = if ($Rdp) { "AllowTcpForwarding local`nPermitOpen 127.0.0.1:3389" } else { 'AllowTcpForwarding no' }
     @"
 Port 22
 AddressFamily inet
@@ -90,39 +41,357 @@ PubkeyAuthentication yes
 AuthenticationMethods publickey
 PasswordAuthentication no
 PermitEmptyPasswords no
-AllowUsers "$WindowsUser@$MacIP"
+AllowUsers "$User@$AllowedIP"
 AuthorizedKeysFile __PROGRAMDATA__/ModernRenoSSH/authorized_keys
-AllowTcpForwarding no
+$forwarding
 AllowAgentForwarding no
 PermitTunnel no
 Subsystem sftp sftp-server.exe
-"@ | Set-Content -LiteralPath $config -Encoding Ascii
-    Protect-AdminFile $config
-    & "$sshDir\ssh-keygen.exe" -A
-    if ($LASTEXITCODE -ne 0) { throw 'Host-key generation failed.' }
+"@
+}
+
+function Get-OfficeReadiness([string]$AllowedIP) {
+    $svc = Get-CimInstance Win32_Service -Filter "Name='sshd'"
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort 22 -ErrorAction SilentlyContinue |
+        Where-Object { $_.OwningProcess -eq $svc.ProcessId -and $_.LocalAddress -match '^\d+\.' })
+    $rule = Get-NetFirewallRule -Name 'ModernReno-Office-SSH' -PolicyStore ActiveStore -ErrorAction SilentlyContinue
+    $addresses = @(); $ports = @()
+    if ($rule) {
+        $addresses = @($rule | Get-NetFirewallAddressFilter | ForEach-Object { $_.RemoteAddress } |
+            ForEach-Object { "$_" -replace '/(32|255\.255\.255\.255)$', '' })
+        $ports = @($rule | Get-NetFirewallPortFilter)
+    }
+    $defaultRule = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -PolicyStore ActiveStore -ErrorAction SilentlyContinue
+    @(
+        [pscustomobject]@{ Check = 'SSH service running with automatic startup'; Passed = ($svc.State -eq 'Running' -and $svc.StartMode -eq 'Auto') }
+        [pscustomobject]@{ Check = 'SSH process listening on IPv4 port 22'; Passed = ($svc.State -eq 'Running' -and $svc.ProcessId -gt 0 -and $listeners.Count -gt 0) }
+        [pscustomobject]@{ Check = "Firewall allows only Mac $AllowedIP on TCP 22"; Passed = (
+            $null -ne $rule -and $rule.Enabled -eq 'True' -and $rule.Direction -eq 'Inbound' -and $rule.Action -eq 'Allow' -and
+            $addresses.Count -eq 1 -and $addresses[0] -eq $AllowedIP -and
+            $ports.Count -eq 1 -and "$($ports[0].LocalPort)" -eq '22' -and "$($ports[0].Protocol)" -in @('TCP','6')) }
+        [pscustomobject]@{ Check = 'Default broad installation firewall rule disabled'; Passed = (-not @($defaultRule | Where-Object Enabled -eq 'True').Count) }
+    )
+}
+
+function Assert-OfficeRetry($Previous, [string]$User, [string]$AllowedIP, [string]$Key, [string]$KeyPath, [string]$ConfigPath, [string[]]$KnownConfigs) {
+    if ($Previous.Status -notin @('Installing','Failed - SSH disabled','Failed','Ready','Local checks passed','Restart required')) {
+        throw 'Unrecognized previous setup status; existing SSH was not changed.'
+    }
+    if ($Previous.User -ne $User -or $Previous.MacIP -ne $AllowedIP) {
+        throw 'Retry must use the original Windows user and Mac IP. Existing SSH was not changed.'
+    }
+    if ($Previous.PublicKey -and $Previous.PublicKey -cne $Key) { throw 'Retry key differs from the saved setup key.' }
+    if ((Test-Path $KeyPath) -and (Get-Content $KeyPath -Raw).Trim() -cne $Key) { throw 'Existing public key differs; not overwriting it.' }
+    if (Test-Path $ConfigPath) {
+        $current = Normalize-Text (Get-Content $ConfigPath -Raw)
+        if (-not (@($KnownConfigs | ForEach-Object { Normalize-Text $_ }) -ccontains $current)) {
+            throw 'Existing SSH configuration is not one written by this office script; not overwriting it.'
+        }
+    }
+}
+
+# Read-only facts for a failed or unwilling sshd. Nothing here changes the PC.
+function Write-SshDiagnostics([string]$ConfigPath) {
+    $since = (Get-Date).AddHours(-24)
+    Write-Host '--- sshd service ---'
+    Get-CimInstance Win32_Service -Filter "Name='sshd'" -ErrorAction SilentlyContinue |
+        Select-Object State, StartMode, StartName, ExitCode, ServiceSpecificExitCode, PathName | Format-List | Out-Host
+    Write-Host '--- OpenSSH/Operational events (24h) ---'
+    Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = $since } -MaxEvents 15 -ErrorAction SilentlyContinue |
+        Select-Object TimeCreated, Id, LevelDisplayName, Message | Format-List | Out-Host
+    Write-Host '--- Service Control Manager events about sshd (24h) ---'
+    Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; StartTime = $since } -MaxEvents 60 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -match 'OpenSSH|sshd' } | Select-Object -First 8 TimeCreated, Id, Message | Format-List | Out-Host
+    $sshData = Join-Path $env:ProgramData 'ssh'
+    $sshLog = Join-Path $sshData 'logs\sshd.log'
+    if (Test-Path $sshLog) { Write-Host '--- sshd.log (last 20 lines) ---'; Get-Content $sshLog -Tail 20 | Out-Host }
+    Write-Host '--- who already listens on port 22 ---'
+    Get-NetTCPConnection -State Listen -LocalPort 22 -ErrorAction SilentlyContinue |
+        Select-Object LocalAddress, LocalPort, OwningProcess | Format-Table | Out-Host
+    Write-Host '--- file permissions ---'
+    foreach ($p in @($ConfigPath) + @(Get-ChildItem $sshData -Filter 'ssh_host_*_key' -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
+        if ($p -and (Test-Path $p)) { & icacls.exe $p | Out-Host }
+    }
+}
+
+$root = Join-Path $env:ProgramData 'ModernRenoSSH'
+$config = Join-Path $env:ProgramData 'ssh\sshd_config'
+$keyFile = Join-Path $root 'authorized_keys'
+$statePath = Join-Path $root 'setup.json'
+$ownerPath = Join-Path $root 'installer.json'
+$tsKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
+$rdpTcpKey = Join-Path $tsKey 'WinStations\RDP-Tcp'
+$mutex = [Threading.Mutex]::new($false, 'Global\ModernRenoOfficeSSHSetup')
+$locked = $false
+$transcribing = $false
+$mutating = $false
+$state = $null
+$report = $null
+try {
+    try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
+    if (-not $locked) { throw 'Another office SSH setup is running. Leave it open; do not start a second installation.' }
+    # Older versions did not use the mutex. Detect their separate PowerShell process too.
+    $other = @(Get-CimInstance Win32_Process | Where-Object {
+        $_.ProcessId -ne $PID -and $_.Name -in @('powershell.exe','pwsh.exe') -and
+        $_.CommandLine -match '(?i)(?:[\\/]|\s|^)enable-office-ssh\.ps1(?:["\s]|$)'
+    })
+    if ($other.Count) { throw "Another office installer process is still running (PID $($other.ProcessId -join ', ')). Do not overlap installations." }
+    $previous = $null
+    if (Test-Path $statePath) {
+        $previous = Get-Content $statePath -Raw | ConvertFrom-Json
+    } elseif ((Get-Service sshd -ErrorAction SilentlyContinue) -or (Test-Path $config) -or
+        ((Test-Path $root) -and (-not (Test-Path $ownerPath) -or
+        (Get-Content $ownerPath -Raw | ConvertFrom-Json).Installer -ne 'ModernRenoOfficeSSH'))) {
+        throw 'Existing SSH or setup files without our setup marker found. Nothing changed; review them first.'
+    }
+    if (-not (Test-Path $root)) { New-Item -ItemType Directory -Path $root | Out-Null }
+    Protect-AdminFile $root -Directory
+    if (-not (Test-Path $ownerPath)) { @{ Installer = 'ModernRenoOfficeSSH' } | ConvertTo-Json | Set-Content $ownerPath -Encoding UTF8 }
+    $logs = Join-Path $root 'Logs'
+    New-Item -ItemType Directory -Path $logs -Force | Out-Null
+    $runId = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)
+    $logPath = Join-Path $logs "setup-$runId.log"
+    $dismLog = Join-Path $logs "dism-$runId.log"
+    $reportPath = Join-Path $logs "readiness-$runId.json"
+    Start-Transcript -Path $logPath -NoClobber | Out-Null
+    $transcribing = $true
+    Write-Stage "Setup log: $logPath"
+    Write-Host "Windows installation log (created if installation is needed): $dismLog"
+    Write-Host 'Progress appears when Windows reports it. A quiet period alone does not mean failure.'
+    if ($previous -and -not $WindowsUser) { $WindowsUser = $previous.User; Write-Host "Retrying saved Windows user: $WindowsUser" }
+    if (-not $WindowsUser) {
+        Write-Host "Elevated session: $($identity.Name)"
+        $WindowsUser = Read-Host 'Existing LOCAL Windows username to access (not an email address)'
+    }
+    $WindowsUser = $WindowsUser.Trim().ToLowerInvariant()
+    if ($WindowsUser -notmatch '^[a-z0-9][a-z0-9 ._-]{0,63}$') { throw 'Unsupported local username format.' }
+    $account = Get-LocalUser -Name $WindowsUser
+    if (-not $account.Enabled) { throw 'That Windows account is disabled.' }
+    if (-not $MacIP) { $MacIP = Read-Host "Your Mac's current office Wi-Fi IPv4 address" }
+    $MacIP = $MacIP.Trim()
+    $ip = $null
+    if ($MacIP -notmatch '^\d{1,3}(\.\d{1,3}){3}$' -or
+        -not [Net.IPAddress]::TryParse($MacIP, [ref]$ip) -or
+        $ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) { throw 'Enter one IPv4 address, not a subnet.' }
+    $bytes = $ip.GetAddressBytes()
+    if (-not ($bytes[0] -eq 10 -or ($bytes[0] -eq 172 -and $bytes[1] -ge 16 -and $bytes[1] -le 31) -or
+        ($bytes[0] -eq 192 -and $bytes[1] -eq 168))) { throw 'Use the Mac private office LAN IP.' }
+    $MacIP = $ip.ToString()
+    if (-not $PublicKey) { $PublicKey = Read-Host 'Paste the Mac PUBLIC key (one ssh-ed25519 line)' }
+    $PublicKey = $PublicKey.Trim()
+    if ($PublicKey -notmatch '^ssh-ed25519 ([A-Za-z0-9+/]+={0,2})( [^\r\n]*)?$') {
+        throw 'Expected one ssh-ed25519 PUBLIC key. Never paste a private key.'
+    }
+    $keyBytes = [Convert]::FromBase64String($Matches[1])
+    # An Ed25519 SSH blob is 4+11 bytes for the type, then 4+32 for the key.
+    $prefix = '00-00-00-0B-73-73-68-2D-65-64-32-35-35-31-39-00-00-00-20'
+    if ($keyBytes.Length -ne 51 -or [BitConverter]::ToString($keyBytes[0..18]) -ne $prefix) {
+        throw 'Invalid Ed25519 key encoding.'
+    }
+    $PublicKey = 'ssh-ed25519 ' + [Convert]::ToBase64String($keyBytes)
+    $rdpWanted = [bool]$EnableRdp
+    $expectedConfig = Get-OfficeConfig $WindowsUser $MacIP $rdpWanted
+    if ($previous) {
+        Assert-OfficeRetry $previous $WindowsUser $MacIP $PublicKey $keyFile $config @(
+            (Get-OfficeConfig $WindowsUser $MacIP $false), (Get-OfficeConfig $WindowsUser $MacIP $true))
+        $existingSvc = Get-CimInstance Win32_Service -Filter "Name='sshd'"
+        $expectedExe = Join-Path $env:WINDIR 'System32\OpenSSH\sshd.exe'
+        if ($existingSvc -and $existingSvc.PathName.Trim('"') -ine $expectedExe) {
+            throw 'SSH service uses an unexpected executable or arguments; review it before retrying.'
+        }
+        if ($previous.Status -eq 'Restart required' -and
+            (Get-CimInstance Win32_OperatingSystem).LastBootUpTime -lt [datetime]$previous.Started) {
+            throw 'The previous installation requires a restart. No restart was performed; arrange it before retrying.'
+        }
+    }
+    # Re-checking an earlier success is read-only only when its configuration already matches this request.
+    $checkOnly = $previous -and $previous.Status -in @('Ready','Local checks passed') -and
+        (Test-Path $config) -and ((Normalize-Text (Get-Content $config -Raw)) -ceq (Normalize-Text $expectedConfig))
+    $state = [ordered]@{ User = $WindowsUser; MacIP = $MacIP; PublicKey = $PublicKey; Started = (Get-Date).ToString('o'); Status = 'Installing'; Log = $logPath; Report = $reportPath }
+    if ($previous -and $previous.Rdp) { $state['Rdp'] = $previous.Rdp }   # keep the ORIGINAL pre-change RDP state for revocation
+    $report = [ordered]@{ Computer = $env:COMPUTERNAME; User = $WindowsUser; MacIP = $MacIP; Time = (Get-Date).ToString('o'); Status = 'In progress'; Checks = @(); MacConnection = 'Not tested'; Log = $logPath; DismLog = $dismLog }
+    Save-Json $report $reportPath
+    Write-Stage 'Checking installed Windows SSH feature'
+    $capability = 'OpenSSH.Server~~~~0.0.1.0'
+    $featureState = (Get-WindowsCapability -Online -Name $capability).State.ToString()
+    Write-Stage "Feature state: $featureState"
+    if (-not $previous -and $featureState -ne 'NotPresent') {
+        throw 'An existing or pending SSH feature was found without our setup marker. Review it first.'
+    }
+    if ($featureState -notin @('Installed','NotPresent')) { throw "Windows reports $featureState. Resolve pending servicing before retrying; no restart was performed." }
+    $sshDir = Join-Path $env:WINDIR 'System32\OpenSSH'
+    if ($checkOnly) {
+        Write-Stage 'Previous setup finished with the same settings; checking it without reinstalling or restarting SSH'
+        if ($featureState -ne 'Installed') { throw 'Previously completed SSH feature is now missing; review the installation.' }
+    } else {
+        if ($featureState -ne 'Installed' -and (Get-Process -Name dism,dismhost -ErrorAction SilentlyContinue)) {
+            throw 'A Windows servicing process is still running. Inspect its progress before retrying; it was not stopped.'
+        }
+        $mutating = $true
+        Save-Json $state $statePath
+        if ($featureState -ne 'Installed') {
+            Write-Stage 'Installing SSH through Windows Update. Leave this window open.'
+            $result = Add-WindowsCapability -Online -Name $capability -LogPath $dismLog
+            Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue | Disable-NetFirewallRule
+            if ($result.RestartNeeded) {
+                $state.Status = 'Restart required'
+                throw 'Windows requires a restart. No restart was performed; SSH has not been enabled.'
+            }
+            if ((Get-WindowsCapability -Online -Name $capability).State -ne 'Installed') { throw 'Windows did not report the feature as installed.' }
+            Write-Stage 'Windows feature installation finished'
+        } else { Write-Stage 'SSH feature already installed by the previous run; skipping download' }
+        # Stop only our known incomplete setup before writing its configuration.
+        Get-Service sshd -ErrorAction SilentlyContinue | Stop-Service
+        Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue | Disable-NetFirewallRule
+        Write-Stage 'Configuring key-only SSH and the single-Mac firewall rule'
+        $PublicKey | Set-Content -LiteralPath $keyFile -Encoding Ascii
+        Protect-AdminFile $keyFile
+        New-Item -ItemType Directory -Path (Split-Path $config) -Force | Out-Null
+        $expectedConfig | Set-Content -LiteralPath $config -Encoding Ascii
+        Protect-AdminFile $config
+        & "$sshDir\ssh-keygen.exe" -A
+        if ($LASTEXITCODE -ne 0) { throw 'Host-key generation failed.' }
+        # sshd runs as SYSTEM and refuses private host keys that others can read: keep them SYSTEM/Administrators only.
+        Get-ChildItem (Join-Path $env:ProgramData 'ssh') -Filter 'ssh_host_*_key' | ForEach-Object { Protect-AdminFile $_.FullName }
+        & "$sshDir\sshd.exe" -t -f $config
+        if ($LASTEXITCODE -ne 0) { throw 'SSH configuration validation failed.' }
+        Get-NetFirewallRule -Name 'ModernReno-Office-SSH' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+        New-NetFirewallRule -Name 'ModernReno-Office-SSH' -DisplayName 'Modern Reno SSH - single Mac' `
+            -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 `
+            -RemoteAddress $MacIP -Profile Any | Out-Null
+        Set-Service sshd -StartupType Automatic
+        Start-Service sshd
+        (Get-Service sshd).WaitForStatus('Running', [TimeSpan]::FromSeconds(15))
+        $deadline = (Get-Date).AddSeconds(10)
+        do {
+            $servicePid = (Get-CimInstance Win32_Service -Filter "Name='sshd'").ProcessId
+            $listening = @(Get-NetTCPConnection -State Listen -LocalPort 22 -ErrorAction SilentlyContinue | Where-Object OwningProcess -eq $servicePid)
+            if ($listening.Count) { break }
+            Start-Sleep -Milliseconds 250
+        } while ((Get-Date) -lt $deadline)
+    }
+    Write-Stage 'Running local readiness checks'
     & "$sshDir\sshd.exe" -t -f $config
     if ($LASTEXITCODE -ne 0) { throw 'SSH configuration validation failed.' }
-    New-NetFirewallRule -Name 'ModernReno-Office-SSH' -DisplayName 'Modern Reno SSH - single Mac' `
-        -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 `
-        -RemoteAddress $MacIP -Profile Any | Out-Null
-    Set-Service sshd -StartupType Automatic
-    Start-Service sshd
-    $state.Status = 'Ready'
-    $state | ConvertTo-Json | Set-Content (Join-Path $root 'setup.json') -Encoding UTF8
+    if (-not (Test-Path $keyFile) -or (Get-Content $keyFile -Raw).Trim() -cne $PublicKey) { throw 'Authorized public key is missing or differs.' }
+    if (-not (Test-Path $config) -or (Normalize-Text (Get-Content $config -Raw)) -cne (Normalize-Text $expectedConfig)) { throw 'SSH configuration differs from expected key-only restrictions.' }
+    $checks = @(Get-OfficeReadiness $MacIP)
+    $report.Checks = $checks
+    foreach ($check in $checks) {
+        $label = if ($check.Passed) { 'PASS' } else { 'FAIL' }
+        Write-Host "$label - $($check.Check)"
+    }
+    if (@($checks | Where-Object { -not $_.Passed }).Count) { throw 'One or more local readiness checks failed. See the saved report.' }
+    $state.Status = 'Local checks passed'
+    Save-Json $state $statePath
+
+    # ---- Optional Remote Desktop, loopback only (reached through the SSH tunnel) ----
+    $rdpSummary = 'Not requested'
+    if ($rdpWanted) {
+        try {
+            Write-Stage 'Configuring Remote Desktop for tunnel-only use'
+            $os = Get-CimInstance Win32_OperatingSystem
+            if ($os.Caption -match 'Home' -or $os.OperatingSystemSKU -in @(98,99,100,101)) {
+                throw "$($os.Caption) cannot host Remote Desktop. SSH still works; use another remote tool for this PC."
+            }
+            $rdpRules = { Get-NetFirewallPortFilter | Where-Object { @($_.LocalPort) -contains '3389' } | Get-NetFirewallRule |
+                Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' } }
+            if (-not $state['Rdp']) {
+                $ts = Get-CimInstance Win32_Service -Filter "Name='TermService'"
+                $state['Rdp'] = [ordered]@{
+                    DenyConnections = [int](Get-ItemProperty $tsKey).fDenyTSConnections
+                    Nla = [int](Get-ItemProperty $rdpTcpKey).UserAuthentication
+                    ServiceStartMode = "$($ts.StartMode)"
+                    AllowRules = @(& $rdpRules | ForEach-Object Name)
+                }
+                Save-Json $state $statePath   # original state is on disk BEFORE anything is changed
+            }
+            Set-ItemProperty -Path $tsKey -Name fDenyTSConnections -Value 0 -Type DWord
+            Set-ItemProperty -Path $rdpTcpKey -Name UserAuthentication -Value 1 -Type DWord   # keep Network Level Authentication on
+            Set-Service TermService -StartupType Automatic
+            if ((Get-Service TermService).Status -ne 'Running') { Start-Service TermService }
+            (Get-Service TermService).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+            # No LAN access: the Mac reaches RDP only through the SSH tunnel to 127.0.0.1.
+            @(& $rdpRules) | Disable-NetFirewallRule
+            $tsPid = (Get-CimInstance Win32_Service -Filter "Name='TermService'").ProcessId
+            $deadline = (Get-Date).AddSeconds(10)
+            do {
+                $rdpListeners = @(Get-NetTCPConnection -State Listen -LocalPort 3389 -ErrorAction SilentlyContinue | Where-Object OwningProcess -eq $tsPid)
+                if ($rdpListeners.Count) { break }
+                Start-Sleep -Milliseconds 250
+            } while ((Get-Date) -lt $deadline)
+            $effective = @(& "$sshDir\sshd.exe" -T -f $config)
+            $isAdmin = [bool](Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*\$WindowsUser" })
+            $inRdpUsers = [bool](Get-LocalGroupMember -SID 'S-1-5-32-555' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*\$WindowsUser" })
+            $rdpChecks = @(
+                [pscustomobject]@{ Check = 'Remote Desktop enabled and service running'; Passed = ([int](Get-ItemProperty $tsKey).fDenyTSConnections -eq 0 -and (Get-Service TermService).Status -eq 'Running') }
+                [pscustomobject]@{ Check = 'Remote Desktop listening on port 3389'; Passed = ($rdpListeners.Count -gt 0) }
+                [pscustomobject]@{ Check = 'Network Level Authentication required'; Passed = ([int](Get-ItemProperty $rdpTcpKey).UserAuthentication -eq 1) }
+                [pscustomobject]@{ Check = 'No firewall rule allows LAN Remote Desktop'; Passed = (-not @(& $rdpRules).Count) }
+                [pscustomobject]@{ Check = 'SSH forwards only to 127.0.0.1:3389'; Passed = (($effective -contains 'allowtcpforwarding local') -and ($effective -contains 'permitopen 127.0.0.1:3389')) }
+                [pscustomobject]@{ Check = "$WindowsUser may sign in over Remote Desktop (administrator or Remote Desktop Users)"; Passed = ($isAdmin -or $inRdpUsers) }
+            )
+            $report['RdpChecks'] = $rdpChecks
+            foreach ($check in $rdpChecks) {
+                $label = if ($check.Passed) { 'PASS' } else { 'FAIL' }
+                Write-Host "$label - $($check.Check)"
+            }
+            $rdpSummary = if (@($rdpChecks | Where-Object { -not $_.Passed }).Count) { 'Enabled, with failed checks (see report)' } else { 'Local checks passed - tunnel and sign-in still need a Mac test' }
+            $state['RdpStatus'] = $rdpSummary
+        } catch {
+            $rdpSummary = "NOT enabled: $($_.Exception.Message)"
+            $state['RdpStatus'] = $rdpSummary
+            Write-Host "RDP $rdpSummary" -ForegroundColor Yellow
+        }
+        Save-Json $state $statePath
+    }
+
+    $addresses = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.AddressState -eq 'Preferred' -and $_.IPAddress -notmatch '^(127\.|169\.254\.)' } | Select-Object InterfaceAlias, IPAddress)
+    $fingerprint = & "$sshDir\ssh-keygen.exe" -lf (Join-Path $env:ProgramData 'ssh\ssh_host_ed25519_key.pub')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read the SSH host fingerprint.' }
+    $report.Status = 'Local checks passed - Mac connection still required'
+    $report['Addresses'] = $addresses
+    $report['HostFingerprint'] = "$fingerprint"
+    $report['Rdp'] = $rdpSummary
+    Save-Json $report $reportPath
+    Write-Host "`nLOCAL SSH CHECKS PASSED - test from the Mac next" -ForegroundColor Green
+    Write-Host "Computer: $env:COMPUTERNAME | Windows user: $WindowsUser | Allowed Mac: $MacIP | Remote Desktop: $rdpSummary"
+    $addresses | Format-Table | Out-Host
+    Write-Host "Host fingerprint: $fingerprint"
+    Write-Host "From Mac: ssh -o IdentitiesOnly=yes -i /path/to/private_key -l '$WindowsUser' <PC-IP>"
+    if ($rdpWanted) {
+        Write-Host "Remote Desktop from Mac: ssh -N -L 13389:127.0.0.1:3389 -i /path/to/private_key -l '$WindowsUser' <PC-IP>, then connect Windows App to 127.0.0.1:13389 with the Windows password."
+        Write-Host 'A Remote Desktop sign-in locks or signs out whoever is using this PC. Use SSH for background work.'
+    }
+    Write-Host "Readiness report: $reportPath"
+    Write-Host "Setup log: $logPath"
+    Write-Host 'Local checks do not prove Wi-Fi reachability or a successful key login. Test both from the Mac.'
+    Write-Host 'SSH does not export email. Keep the PC awake. Revoke access with disable-office-ssh.ps1.'
 } catch {
-    Get-Service sshd -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
-    Get-Service sshd -ErrorAction SilentlyContinue | Set-Service -StartupType Disabled -ErrorAction SilentlyContinue
-    Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP','ModernReno-Office-SSH' -ErrorAction SilentlyContinue | Disable-NetFirewallRule -ErrorAction SilentlyContinue
-    $state.Status = 'Failed - SSH disabled'
-    $state | ConvertTo-Json | Set-Content (Join-Path $root 'setup.json') -Encoding UTF8
-    throw
+    $failure = $_
+    if ($transcribing) {
+        Write-Stage 'Why it failed: recent SSH and Windows service evidence (read-only)'
+        try { Write-SshDiagnostics $config } catch { Write-Host "Diagnostics incomplete: $($_.Exception.Message)" }
+    }
+    Write-Host "SETUP NOT READY: $($failure.Exception.Message)" -ForegroundColor Red
+    if ($mutating) {
+        Write-Host 'Attempting to disable this incomplete SSH setup; preserving logs for diagnosis.'
+        Get-Service sshd -ErrorAction SilentlyContinue | Stop-Service -ErrorAction Continue
+        Get-Service sshd -ErrorAction SilentlyContinue | Set-Service -StartupType Disabled -ErrorAction Continue
+        Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP','ModernReno-Office-SSH' -ErrorAction SilentlyContinue | Disable-NetFirewallRule -ErrorAction Continue
+        if ($state.Status -ne 'Restart required') { $state.Status = 'Failed' }
+        try { Save-Json $state $statePath } catch { Write-Host "Could not save state: $($_.Exception.Message)" }
+    }
+    if ($report) {
+        $report.Status = 'Not ready'
+        $report['Error'] = $failure.Exception.Message
+        try { Save-Json $report $reportPath } catch { Write-Host "Could not save report: $($_.Exception.Message)" }
+        Write-Host "Readiness report: $reportPath"
+    }
+    if ($transcribing) { Write-Host "Setup log: $logPath"; Write-Host "Windows installation log (if created): $dismLog" }
+    throw $failure
+} finally {
+    if ($transcribing) { Stop-Transcript -ErrorAction SilentlyContinue | Out-Null }
+    if ($locked) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
 }
-Write-Host "`nSSH ready. Windows user: $WindowsUser. Allowed Mac: $MacIP" -ForegroundColor Green
-Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' } |
-    Select-Object InterfaceAlias, IPAddress | Format-Table
-Write-Host 'Compare this host fingerprint when your Mac first connects:'
-& "$sshDir\ssh-keygen.exe" -lf (Join-Path $env:ProgramData 'ssh\ssh_host_ed25519_key.pub')
-Write-Host "From Mac: ssh -i /path/to/private_key -l '$WindowsUser' <PC-IP>"
-Write-Host 'No reboot/logout, Tailscale, power changes, or email changes were requested.'
-Write-Host 'SSH does not export Outlook or give access to browser sign-ins. Keep this PC awake.'
-Write-Host 'To revoke access: run disable-office-ssh.ps1 as administrator.'
