@@ -5,12 +5,14 @@ employee PC, then copy and paste the entire block. Never run setup a second time
 while one is already running. Every command below is pinned to an exact reviewed
 revision (`a5c56e7`), so it cannot change underneath you.
 
-## Sadiya's PC: find out why SSH would not start (changes nothing)
+## Any PC where setup stops or fails: find out why (changes nothing)
 
-Her earlier run ended with *Failed to start service 'OpenSSH SSH Server (sshd)'*.
-Run this first. It only reads logs, permissions and service state, then prints them
-(also saved to `%TEMP%\office-ssh-diagnose.txt`). Take a photo of the screen, or
-scroll up to the sections *Service Control Manager events* and *OpenSSH/Operational*.
+Use this when the setup command stops with an error, for example *Failed to start service
+'OpenSSH SSH Server (sshd)'* (Sadiya's PC, earlier) or *Windows reports the SSH feature as
+'Staged'* (Marilyn's PC). It only reads logs, permissions, service state and whether Windows
+has a restart pending, then prints them (also saved to `%TEMP%\office-ssh-diagnose.txt`).
+Take a photo of the top of the screen, especially *SSH feature* and *pending restart /
+servicing evidence*, plus *Service Control Manager events* and *OpenSSH/Operational* if shown.
 
 ```powershell
 $url = 'https://raw.githubusercontent.com/razas32/win-ssh/a5c56e71b0ae3d452d81ada5e96e2a887823c13d/diagnose-office-ssh.ps1'
