@@ -285,7 +285,9 @@ try {
     if (-not $previous -and $featureState -ne 'NotPresent') {
         throw 'An existing or pending SSH feature was found without our setup marker. Review it first.'
     }
-    if ($featureState -notin @('Installed','NotPresent')) { throw "Windows reports $featureState. Resolve pending servicing before retrying; no restart was performed." }
+    if ($featureState -notin @('Installed','NotPresent')) {
+        throw "Windows reports the SSH feature as '$featureState', so an earlier install did not finish (often it needs a restart). Run diagnose-office-ssh.ps1 to check for a pending restart; if one is pending, save work, restart this PC yourself, then run this again. No restart was performed and nothing was changed."
+    }
     $sshDir = Join-Path $env:WINDIR 'System32\OpenSSH'
     if ($checkOnly) {
         Write-Stage 'Previous setup finished with the same settings; checking it without reinstalling or restarting SSH'

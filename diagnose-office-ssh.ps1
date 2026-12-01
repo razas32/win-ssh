@@ -13,8 +13,20 @@ try {
     "=== $env:COMPUTERNAME  $((Get-CimInstance Win32_OperatingSystem).Caption)  $(Get-Date -Format s) ==="
     '--- saved setup (no key shown) ---'
     if (Test-Path "$root\setup.json") { Get-Content "$root\setup.json" -Raw | ConvertFrom-Json | Select-Object User, MacIP, Started, Status, Log | Format-List | Out-Host } else { 'No setup.json' }
-    '--- SSH feature ---'
-    (Get-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0').State
+    '--- SSH feature (Windows capability state) ---'
+    Get-WindowsCapability -Online | Where-Object Name -like 'OpenSSH*' | Select-Object Name, State | Format-Table -AutoSize | Out-Host
+    '--- pending restart / servicing evidence ---'
+    "Last boot: $((Get-CimInstance Win32_OperatingSystem).LastBootUpTime)"
+    foreach ($k in @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending',
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired',
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\PackagesPending')) {
+        "{0}: {1}" -f ($k -replace '.*\\Windows\\CurrentVersion\\',''), $(if (Test-Path $k) { 'PRESENT (restart/servicing pending)' } else { 'no' })
+    }
+    "Pending file renames: " + $(if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -EA SilentlyContinue).PendingFileRenameOperations) { 'YES' } else { 'no' })
+    "Servicing processes running: " + $(@(Get-Process -Name dism,dismhost,TiWorker,TrustedInstaller -EA SilentlyContinue | ForEach-Object Name | Sort-Object -Unique) -join ', ')
+    $dismMain = Join-Path $env:WINDIR 'Logs\DISM\dism.log'
+    if (Test-Path $dismMain) { '--- Windows dism.log (last 12 lines) ---'; Get-Content $dismMain -Tail 12 }
     '--- sshd service ---'
     Get-CimInstance Win32_Service -Filter "Name='sshd'" | Select-Object State, StartMode, StartName, ExitCode, ServiceSpecificExitCode, PathName | Format-List | Out-Host
     '--- config check as this administrator (sshd -t) ---'
