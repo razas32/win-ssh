@@ -9,9 +9,23 @@ function Read-Function([string]$Path, [string]$Name) {
     $node.Extent.Text
 }
 Invoke-Expression (Read-Function (Join-Path $repo 'repair-office-ssh.ps1') 'Get-RepairedOfficeConfig')
+Invoke-Expression (Read-Function (Join-Path $repo 'repair-office-ssh.ps1') 'Get-ExistingOfficeUser')
 Invoke-Expression (Read-Function (Join-Path $repo 'enable-office-ssh.ps1') 'Get-OfficeConfig')
 $base = Get-OfficeConfig 'sadiy' '192.168.0.36' $true
 $base = $base.Replace('PermitOpen 127.0.0.1:3389', 'PermitOpen 127.0.0.1:3389 127.0.0.1:38473')
+foreach ($user in @('sadiy', 'mareb')) {
+    $config = $base.Replace('sadiy@', "$user@")
+    if ((Get-ExistingOfficeUser $config) -cne $user) { throw 'Wrong detected office user' }
+    $fixed = Get-RepairedOfficeConfig $config (Get-ExistingOfficeUser $config)
+    if ($fixed -cne $config.Replace('@192.168.0.36', '@192.168.0.*')) { throw 'Auto-detection changed unrelated settings' }
+    if ((Get-ExistingOfficeUser $fixed) -cne $user) { throw 'Cannot detect an already-repaired user' }
+}
+foreach ($rule in @('mareb@192.168.0.36 anotheruser', '*@192.168.0.36', 'mareb@10.0.0.36', '"mareb@192.168.0.36', 'mareb@192.168.0.36"')) {
+    $badConfig = "AllowUsers $rule"
+    $didReject = $false
+    try { Get-ExistingOfficeUser $badConfig | Out-Null } catch { $didReject = $true }
+    if (-not $didReject) { throw "Unsafe auto-detection accepted: $rule" }
+}
 foreach ($text in @($base, $base.Replace("`n", "`r`n"))) {
     $fixed = Get-RepairedOfficeConfig $text 'sadiy'
     if ($fixed -cne $text.Replace('sadiy@192.168.0.36', 'sadiy@192.168.0.*')) { throw 'Changed something beyond the AllowUsers host restriction' }

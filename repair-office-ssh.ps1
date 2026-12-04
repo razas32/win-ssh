@@ -2,9 +2,20 @@
 #Requires -RunAsAdministrator
 # Repair this repository's existing key-only office SSH setup after a Mac DHCP change.
 [CmdletBinding()]
-param([ValidatePattern('^[a-z0-9][a-z0-9._-]{0,31}$')][string]$WindowsUser = 'sadiy')
+param([ValidatePattern('^[a-z0-9][a-z0-9._-]{0,31}$')][string]$WindowsUser)
 
 $ErrorActionPreference = 'Stop'
+
+function Get-ExistingOfficeUser([string]$Text) {
+    $rules = [regex]::Matches($Text, '(?im)^[ \t]*AllowUsers[ \t]+([^\r\n]+)')
+    if ($rules.Count -ne 1) { throw 'Expected exactly one office SSH user. Nothing changed.' }
+    $value = $rules[0].Groups[1].Value.Trim()
+    if ($value.StartsWith('"') -and $value.EndsWith('"')) { $value = $value.Substring(1, $value.Length - 2) }
+    if ($value -cnotmatch '^([a-z0-9][a-z0-9._-]{0,31})@192\.168\.0\.(?:[0-9]{1,3}|\*)$') {
+        throw 'Cannot identify the existing single-user office SSH rule. Nothing changed.'
+    }
+    $Matches[1]
+}
 
 function Get-RepairedOfficeConfig([string]$Text, [string]$User) {
     # Do not reinterpret conditional or multi-user configurations.
@@ -37,7 +48,9 @@ foreach ($path in @((Split-Path -Parent $config), $config)) {
     }
 }
 $original = [IO.File]::ReadAllText($config)
+if (-not $PSBoundParameters.ContainsKey('WindowsUser')) { $WindowsUser = Get-ExistingOfficeUser $original }
 $updated = Get-RepairedOfficeConfig $original $WindowsUser
+Write-Host "Repairing office SSH for existing user '$WindowsUser' on $env:COMPUTERNAME..."
 $firewall = @(Get-NetFirewallRule -Name $ruleName -PolicyStore PersistentStore)
 if ($firewall.Count -ne 1 -or $firewall[0].Direction -ne 'Inbound' -or $firewall[0].Action -ne 'Allow') {
     throw 'Expected the existing ModernReno-Office-SSH inbound allow rule. Nothing changed.'
@@ -73,6 +86,7 @@ try {
     }
     Write-Host 'DONE - office-subnet SSH configured; existing key-only authentication preserved.' -ForegroundColor Green
     Write-Host "Configuration backup: $backup"
+    Write-Host ("Mac destination: {0}.local (keeps working when the PC's IP changes if local name discovery is available)." -f $env:COMPUTERNAME)
     Write-Host 'Now test SSH from the Mac. This local check does not prove end-to-end access.'
     Write-Host 'Outlook, Windows sign-in, keys and tunnel destinations were not changed.'
 } catch {
