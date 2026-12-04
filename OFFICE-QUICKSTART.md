@@ -2,8 +2,38 @@
 
 For Ali's current office setup. Open **Windows PowerShell as administrator** on the
 employee PC, then copy and paste the entire block. Never run setup a second time
-while one is already running. Every command below is pinned to an exact reviewed
-revision (`968741e`), so it cannot change underneath you.
+while one is already running. The setup and diagnostic commands are pinned to revision `968741e`; the repair
+command below has its own pinned revision. Their contents cannot change underneath you.
+
+## Existing Sadiya setup: repair access after the Mac Wi-Fi address changes
+
+Run this in **Windows PowerShell as administrator** on Sadiya's PC:
+
+```powershell
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/909b4aeee7282924ef56db93542f464d75145bd7/repair-office-ssh.ps1'
+Invoke-WebRequest $url -OutFile "$env:TEMP\repair-office-ssh.ps1" -UseBasicParsing
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\repair-office-ssh.ps1"
+```
+
+This repairs an existing setup; it does not reinstall OpenSSH. It changes the
+single-user SSH source restriction and the existing `ModernReno-Office-SSH`
+firewall address filter to the office subnet `192.168.0.0/24`. Devices on that
+subnet still need an already-authorized private key: password login remains off.
+The script requires the expected key-only configuration, preserves all other
+settings (including the RDP and email-viewer tunnel destinations), validates the
+candidate, backs up the original config and firewall scope, and restores them if
+a change fails. It restarts SSH only, without signing anyone out or touching Outlook.
+
+The default Windows username is `sadiy`. For another PC with this same office
+setup, pass `-WindowsUser 'its_local_username'`. Unexpected/conditional configs
+are rejected. **Do not rerun the old setup command after this repair:** its retry
+check intentionally refuses a modified configuration. The original installer
+state is retained; this repair does not pretend it is still restricted to one IP.
+
+`DONE` means local configuration checks passed, not that the Mac connection has
+been tested. Run the Mac SSH test below next. A third-party firewall may need its
+own configuration. Reserve each PC's address in the router to keep the destination
+stable as well; this script does not configure the router or off-site access.
 
 ## Any PC where setup stops or fails: find out why (changes nothing)
 
