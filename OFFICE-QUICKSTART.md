@@ -5,12 +5,12 @@ employee PC, then copy and paste the entire block. Never run setup a second time
 while one is already running. The setup and diagnostic commands are pinned to revision `968741e`; the repair
 command below has its own pinned revision. Their contents cannot change underneath you.
 
-## Existing Sadiya setup: repair access after the Mac Wi-Fi address changes
+## Existing Marilyn or Sadiya setup: repair access after Wi-Fi addresses change
 
-Run this in **Windows PowerShell as administrator** on Sadiya's PC:
+Run this in **Windows PowerShell as administrator** on the employee's PC:
 
 ```powershell
-$url = 'https://raw.githubusercontent.com/razas32/win-ssh/909b4aeee7282924ef56db93542f464d75145bd7/repair-office-ssh.ps1'
+$url = 'https://raw.githubusercontent.com/razas32/win-ssh/b2502ec5dd24281e59a92eba7015f6c7492066e6/repair-office-ssh.ps1'
 Invoke-WebRequest $url -OutFile "$env:TEMP\repair-office-ssh.ps1" -UseBasicParsing
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\repair-office-ssh.ps1"
 ```
@@ -24,8 +24,10 @@ settings (including the RDP and email-viewer tunnel destinations), validates the
 candidate, backs up the original config and firewall scope, and restores them if
 a change fails. It restarts SSH only, without signing anyone out or touching Outlook.
 
-The default Windows username is `sadiy`. For another PC with this same office
-setup, pass `-WindowsUser 'its_local_username'`. Unexpected/conditional configs
+The existing allowed Windows username is detected from the SSH configuration
+(`mareb` on Marilyn's PC, `sadiy` on Sadiya's). It does not use whichever account
+opened the administrator window. You can explicitly require an expected username
+with `-WindowsUser 'its_local_username'`. Unexpected/conditional configs
 are rejected. **Do not rerun the old setup command after this repair:** its retry
 check intentionally refuses a modified configuration. The original installer
 state is retained; this repair does not pretend it is still restricted to one IP.
@@ -34,6 +36,17 @@ state is retained; this repair does not pretend it is still restricted to one IP
 been tested. Run the Mac SSH test below next. A third-party firewall may need its
 own configuration. Reserve each PC's address in the router to keep the destination
 stable as well; this script does not configure the router or off-site access.
+
+For Marilyn, use `MRPPC.local` as the Mac destination instead of a numeric address;
+local name discovery resolved it successfully after her PC moved from `.27` to
+`.38`. Her verified SSH host fingerprint is
+`SHA256:o1ewkkJj3EOZTODZJqn9jJjKL5BN9Y4FyRj1/5qQke8`.
+Local name discovery must be available on the office Wi-Fi; a router reservation
+is an alternative if that network blocks it. After the repair, test from the Mac:
+
+```sh
+ssh -o IdentitiesOnly=yes -i ~/.ssh/pc1060_ed25519 mareb@MRPPC.local hostname
+```
 
 ## Any PC where setup stops or fails: find out why (changes nothing)
 
